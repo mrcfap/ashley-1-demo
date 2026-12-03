@@ -8,7 +8,7 @@ from app.tools.ferramentas import FerramentasAshley
 
 _PATTERN = re.compile(
     r'^(?:(?:ashley|ashen)[, ]+)?(?:por favor[, ]+)?'
-    r'(?P<action>toque|toca|tocar|reproduza|reproduzir|coloque|coloca|quero ouvir|'
+    r'(?P<action>toque|toca|tocar|play|reproduza|reproduzir|coloque|coloca|quero ouvir|'
     r'procure no youtube|pesquise no youtube)\s+(?P<query>.+)$',
     re.I,
 )

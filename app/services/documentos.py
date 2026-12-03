@@ -16,7 +16,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 
 MAX_TEXT=80000
 
-def extract_text(path: Path):
+def extract_text(path: Path, *, max_chars: int = MAX_TEXT):
     ext=path.suffix.lower()
     if ext=='.pdf':
         reader=PdfReader(str(path))
@@ -31,7 +31,8 @@ def extract_text(path: Path):
         text=path.read_text(encoding='utf-8-sig')
     else: raise ValueError('Formato não suportado. Envie PDF, DOCX, TXT ou MD.')
     if not text.strip(): raise ValueError('Arquivo sem texto extraível. PDF digitalizado exige OCR, ainda não disponível.')
-    if len(text)>MAX_TEXT: raise ValueError('Texto acima do limite de 80 mil caracteres. Divida o documento.')
+    if len(text) > max_chars:
+        raise ValueError(f'Texto acima do limite de {max_chars:,} caracteres. Divida o documento.'.replace(',', '.'))
     return text
 
 def paragraphs(text):

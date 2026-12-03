@@ -25,7 +25,7 @@ REFERENCIAS = {
         'Evolução supervisionada (módulo)': 'app/axiom_v95_v100/supervised.py',
     },
     'motores': {
-        'V23 Autoevolução (referência)': 'app/evolution/evolution_engine_v11.py',
+        'V11 Motor de Evolução': 'app/evolution/evolution_engine_v11.py',
         'V24 Psicologia (referência)': 'app/humanization/engines.py',
         'V25 Voz (referência)': 'app/services/texto_voz.py',
         'V26 Integração (referência)': 'app/integracao_v26/motores.py',
@@ -39,6 +39,47 @@ REFERENCIAS = {
         'V95–V100': 'app/axiom_v95_v100/core.py',
     },
 }
+
+
+def responder_evolucao(mensagem):
+    texto = mensagem.strip().casefold().rstrip('?.!')
+    v11 = re.fullmatch(
+        r'(?:(?:e\s+)?(?:o\s+)?(?:seu\s+)?(?:motor\s+)?v\s*11|'
+        r'(?:o que (?:é|e)|como funciona|qual (?:é|e) a fun[cç][aã]o d[oe]|'
+        r'fale sobre|explique|descreva|mostre)\s+(?:o\s+)?(?:seu\s+)?(?:motor\s+)?v\s*11)',
+        texto,
+    )
+    agentes = re.fullmatch(
+        r'(?:e\s+)?(?:(?:mostre|liste|quais (?:são|sao))\s+)?(?:os\s+)?'
+        r'seus\s+agentes\s+de\s+(?:auto[ -]?evolu[cç][aã]o|autonomia)'
+        r'(?:\s+e\s+(?:liste(?:\s+eles)?|proponha melhorias(?: para voc[eê])?))?',
+        texto,
+    )
+    if not (v11 or agentes):
+        return None
+
+    motor = (
+        'O Motor de Evolução V11 está implementado. O chat pode registrar sinais de qualidade '
+        'e o motor pode abrir propostas quando os sinais se repetem, de acordo com a configuração. '
+        'Ciclos e propostas aparecem no painel de evolução. Uma proposta registrada é uma '
+        'etapa de revisão. A promoção para produção é separada.'
+    )
+    if v11:
+        return motor
+    inventario = (
+        motor + '\n\n'
+        'O V37 GENESIS inspeciona código e propõe mudanças. O V38 SENTINEL avalia riscos e '
+        'registra decisões. O V36 TRANSIT simula cenários. O V42 HORIZONTE orienta a iniciativa '
+        'consentida e o V43 ECOS coordena os sinais. O V35 governa os limites das afirmações. '
+        'Para verificar a atividade, consulte os ciclos no painel pelo identificador da proposta.'
+    )
+    if 'proponha melhorias' in texto:
+        inventario += (
+            '\nSugestões para revisão: mostrar identificador e status de cada proposta no chat '
+            'e registrar falhas de extração de arquivos como sinais separados de falhas do modelo.'
+        )
+    return inventario
+
 
 
 def _inspect(path, label=None):
@@ -141,7 +182,7 @@ COMPONENTES = {
         'Memória de prompts': 'app/agents/agent_prompt_memory_bridge.py',
     },
     'motores': {
-        'V23 Autoevolução': 'app/evolution/evolution_engine_v11.py',
+        'V11 Motor de Evolução': 'app/evolution/evolution_engine_v11.py',
         'V24 Psicologia': 'app/humanization/engines.py',
         'V25 Voz': 'app/services/texto_voz.py',
         'V26 Integração': 'app/integracao_v26/motores.py',

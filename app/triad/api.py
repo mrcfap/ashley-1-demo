@@ -243,6 +243,16 @@ async def converse(req: ConversationRequest, user_id: str = Depends(identity)):
     session_id = req.session_id or _new_session(user_id)
     key = (user_id, session_id)
     history = _get_session(user_id, session_id)
+    from app.architecture_diagnostics import responder_evolucao
+    from app.services.pendencias import responder_pendencias
+
+    resposta_local = responder_evolucao(req.message)
+    if resposta_local is None:
+        resposta_local = await asyncio.to_thread(responder_pendencias, user_id, req.message, history or supplied_context)
+    if resposta_local is not None:
+        return {'mode': 'dual', 'session_id': session_id, 'user_id': user_id,
+                'turns': [{'agent': 'Ashley', 'text': resposta_local, 'model': 'servico-local'}],
+                'external_actions': False, 'elapsed_seconds': round(time.perf_counter() - request_started, 3)}
     lock = _SESSION_LOCKS[key]
     if lock.locked():
         raise HTTPException(409, 'Esta sessão já está processando outra conversa')
@@ -407,7 +417,7 @@ async def _execute_conversation(req, user_id, session_id, history, supplied_cont
             'sem rótulos nem avaliação de outra resposta. '
             'Para temas abertos, desenvolva uma ideia específica com exemplo ou consequência. '
             'Respeite o nível de detalhe, o tom e o formato solicitados. '
-            'Não invente fatos nem afirme que executou ações. Use até 90 palavras.'
+            'Só confirme registros, leitura de arquivos ou execução após retorno do serviço correspondente. Use até 90 palavras.'
         )
         if i == 3:
             task = ('Sintetize as contribuições em uma conclusão prática dirigida ao usuário. '
