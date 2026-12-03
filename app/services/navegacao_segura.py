@@ -30,13 +30,16 @@ async def consultar_pagina(url: str) -> dict:
         cdp = os.getenv("ASHLEY_BROWSER_CDP_URL", "")
         if cdp:
             browser = await p.chromium.connect_over_cdp(cdp, timeout=15000)
-            context = await browser.new_context(accept_downloads=False)
+            context = await browser.new_context(accept_downloads=False, service_workers="block")
         else:
             browser = await p.chromium.launch(headless=True)
-            context = await browser.new_context(accept_downloads=False)
+            context = await browser.new_context(accept_downloads=False, service_workers="block")
         try:
             # Bloqueia redirecionamentos para domínios não autorizados e rede interna.
             async def filtrar(route):
+                if route.request.method not in ("GET", "HEAD"):
+                    await route.abort()
+                    return
                 try:
                     validar_url(route.request.url)
                 except (ValueError, OSError):

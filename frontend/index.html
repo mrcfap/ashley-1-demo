@@ -442,7 +442,7 @@ async function dualChat(message,{playMusic=false}={}){
   else if(turn.status==='indisponivel')add('Ashen não conseguiu responder a esta mensagem.','system');
   else add(turn.agent+': '+turn.text);
  }
- await speakDualTurns(data.turns,generation,'pt-BR');
+ void speakDualTurns(data.turns,generation,'pt-BR').catch(()=>{});
 }
 async function speakDualTurns(turns,generation,language,localOnly=false){
  if(!dualMode||!$('audio').checked||generation!==voiceGeneration)return;
@@ -535,7 +535,11 @@ async function fetchArtifact(path){
  return r.blob();
 }
 async function jsonFetch(path,options={}){
- const r=await fetch(endpoint(path),options); let data={}; try{data=await r.json()}catch{}
+ const timeout=AbortSignal.timeout(path.startsWith('/chat')?45000:120000);
+ const signal=options.signal?AbortSignal.any([options.signal,timeout]):timeout;
+ let r,data={};
+ try{r=await fetch(endpoint(path),{...options,signal});try{data=await r.json()}catch(err){if(signal.aborted)throw err}}
+ catch(err){if(timeout.aborted)throw Error('Tempo limite de resposta atingido. Tente novamente.');throw err}
  if(!r.ok) throw Error(detail(data,`HTTP ${r.status}`)); return data;
 }
 async function loadEvolutionProposals(){
@@ -636,7 +640,7 @@ function localVoice(text, persona, language, localOnly=false){
  const female=/francisca|maria|luciana|camila|helena|fernanda|female|feminina/i;
  const male=/antonio|antônio|daniel|ricardo|felipe|paulo|male|masculina/i;
  const choice=matching.find(v=>v.lang.toLowerCase()===utterance.lang.toLowerCase()&&(persona==='Ashley'?female:male).test(v.name))||matching.find(v=>v.lang.toLowerCase()===utterance.lang.toLowerCase())||matching[0];
- if(!choice&&(localOnly||utterance.lang!=='pt-BR')){add(t('voiceUnavailable'),'system');setState('Pronta');return}
+ if(!choice){add(t('voiceUnavailable'),'system');setState('Pronta');return}
  if(choice)utterance.voice=choice;
  return new Promise(resolve=>{
   settleVoice=resolve;
@@ -730,11 +734,13 @@ async function speak(text, force=false, language=i18n.language, persona=$('perso
  if(generation!==voiceGeneration)return;
  if(localOnly||$('voiceMode').value==='local')return localVoice(text,persona,language,localOnly);
  const chunks=speechChunks(text);
+ let completed=0;
  const controller=new AbortController();
  let pending=null;
  const fetchAudio=async chunk=>{
    const fd=new FormData();fd.append('texto',chunk);fd.append('persona',persona);fd.append('language',language);
-   const r=await fetch(endpoint('/tts'),{method:'POST',body:fd,signal:controller.signal});
+   const timeout=setTimeout(()=>controller.abort(),35000);
+   let r; try{r=await fetch(endpoint('/tts'),{method:'POST',body:fd,signal:controller.signal})}finally{clearTimeout(timeout)}
    if(!r.ok){let d={};try{d=await r.json()}catch{};throw Error(detail(d,'Erro ao gerar voz'))}
    const blob=await r.blob();
    if(!blob.type.startsWith('audio/')&&blob.type!=='application/octet-stream')throw Error('Formato de áudio inesperado');
@@ -759,6 +765,7 @@ async function speak(text, force=false, language=i18n.language, persona=$('perso
      audio.onerror=()=>reject(Error('Falha na reprodução de áudio'));
      audio.play().catch(reject);
     });
+    completed++;
    }finally{
     URL.revokeObjectURL(url);
     if(currentAudio===audio){
@@ -774,7 +781,7 @@ async function speak(text, force=false, language=i18n.language, persona=$('perso
   if(generation!==voiceGeneration){if(pending)pending.catch(()=>{});return}
   if(pending)pending.catch(()=>{});
   resetAudioMeter();avatar.classList.remove('speaking');setState('Pronta');
-  add(t('voiceUnavailable'),'system');
+  return localVoice(chunks.slice(completed).join(' '),persona,language);
  }
 }
 
@@ -1544,4 +1551,5 @@ $('persona').onchange=()=>{stop();const p=$('persona').value;visiblePersona=p;up
 </script>
 
 <script src="/static/initiative.js" defer></script>
+<script src="/static/digital.js" defer></script>
 </body></html>

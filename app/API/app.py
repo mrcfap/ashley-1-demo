@@ -2049,3 +2049,6 @@ async def memoria_visual_excluir(request: Request, item_id: uuid.UUID):
         raise HTTPException(404, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(503, 'Exclusão da imagem indisponível.') from exc
+
+from app.API.digital_router import router as digital_router
+app.include_router(digital_router)

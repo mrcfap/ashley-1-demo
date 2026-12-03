@@ -1,0 +1,5 @@
+# Atualização de confiabilidade
+Pesquisa temporal em português com data de Brasília, contexto de mensagens do usuário e retorno de trechos/links sem síntese inventada. Resultados de índice não são confirmação independente. Sem resultado não significa inexistência. Não há placar ao vivo garantido.
+Roteador híbrido existente: ASHLEY_HYBRID_ROUTER_ENABLED=1; ASHLEY_EDGE_AVAILABLE=1 apenas se Ollama estiver disponível no mesmo host. Modo privado força roteador local para inferência textual e impede rotas de pesquisa explícita/temporal; não é garantia de privacidade integral da plataforma. Render não acessa o localhost do computador do usuário. Nenhuma migração Mamba realizada.
+Consolidação de resultados verificados e analogias estruturais são funções experimentais isoladas, sem integração automática, persistência ou retreino. Adaptação de estilo por heurística, não inferência emocional.
+Testes selecionados: 10 aprovados; um teste de integração API não executável neste ambiente por falta de google.genai. Não homologado em produção. Preserve .env e data locais; não publique segredos. Pacote exclui dados privados, caches e backups.
