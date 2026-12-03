@@ -382,6 +382,10 @@ async function dualChat(message){
   method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({message:pedidoComite?pedidoComite[1]:message,turns:pedidoComite?4:2,session_id:dualSession,context:dualSession?[]:dualContext})
  });
+ if(data.youtube_url){
+  addArtifact(answerOf(data),'Dupla',{youtube_url:data.youtube_url});
+  return;
+ }
  dualSession=data.session_id;
  dualContext=[];
  for(const turn of data.turns){
@@ -433,6 +437,11 @@ function add(text,role='assistant'){
  const d=document.createElement('div'); d.className='message '+role; d.textContent=text; $('messages').appendChild(d); personaMessages[conversationKey()].push({text:String(text),role}); scroll(); return d;
 }
 function renderAttachment(container,item){
+ if(item.youtube_url){
+  try{const url=new URL(item.youtube_url);if(url.origin==='https://www.youtube.com'&&url.pathname==='/results'){
+   const a=document.createElement('a');a.className='action';a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';a.textContent='▶ Abrir no YouTube';container.appendChild(a);
+  }}catch(e){}
+ }
  if(item.preview){
   const el=document.createElement(item.type==='image'?'img':item.type==='music'?'audio':'video');
   el.className='media';el.src=item.preview;
@@ -453,10 +462,10 @@ function renderAttachment(container,item){
   container.appendChild(btn);
  }
 }
-function addArtifact(text,persona,attachment){
+function addArtifact(text,conversation,attachment){
  const item={text,role:'assistant',...attachment};
- personaMessages[persona].push(item);
- if(persona===visiblePersona)renderPersonaMessages();
+ personaMessages[conversation].push(item);
+ if(conversation===conversationKey())renderPersonaMessages();
 }
 function detail(data,fallback='Erro'){
  if(window.AshleyI18n.language!=='pt-BR')return window.AshleyI18n.t('error');
@@ -692,6 +701,7 @@ async function chat(msg){
  const p=$('persona').value;
  const language=i18n.language;
  const data=await jsonFetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:msg,persona:p,user_id:USER_ID,history:histories[p],language})});
+ if(data.youtube_url){addArtifact(answerOf(data),p,{youtube_url:data.youtube_url});return;}
  const ans=answerOf(data); if(p!==visiblePersona){personaMessages[p].push({text:ans,role:'assistant'})}else add(ans); histories[p].push({role:'user',content:msg},{role:'assistant',content:ans}); histories[p]=histories[p].slice(-16); if(p===visiblePersona&&language===i18n.language)speak(ans,false,data.language||language);
 }
 

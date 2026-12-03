@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from app.security import auth
+from app.services.youtube_music import music_request
 
 router = APIRouter(prefix='/api/v1/triad', tags=['MICD-MRIV-HORIZON'])
 
@@ -225,6 +226,20 @@ async def converse(req: ConversationRequest, user_id: str = Depends(identity)):
     import time
     request_started = time.perf_counter()
     supplied_context = _validated_context(req.context)
+    music = music_request(req.message)
+    if music:
+        if req.session_id is not None:
+            _get_session(user_id, req.session_id)
+        return {
+            **music,
+            'mode': 'dual',
+            'session_id': req.session_id,
+            'turns': [],
+            'user_id': user_id,
+            'external_actions': False,
+            'elapsed_seconds': round(time.perf_counter() - request_started, 3),
+        }
+
     session_id = req.session_id or _new_session(user_id)
     key = (user_id, session_id)
     history = _get_session(user_id, session_id)

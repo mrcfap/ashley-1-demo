@@ -551,6 +551,10 @@ async def chat(data: ChatInput):
     if SentinelV83().precheck_request(data.message)['blocked']:
         raise HTTPException(status_code=403, detail="Solicitação bloqueada pela política de segurança.")
     persona = data.persona if data.persona in ("Ashley", "Ashen") else "Ashley"
+    from app.services.youtube_music import music_request
+    music = music_request(data.message)
+    if music:
+        return {**music, "persona": persona, "language": "pt-BR", "user_id": data.user_id}
     if idioma in ("pt-BR", "auto") and _pedido_visual(data.message):
         return {
             "answer": "Para descrever uma imagem da câmera, ative a câmera e use Capturar e analisar. "
