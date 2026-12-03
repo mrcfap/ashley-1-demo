@@ -174,6 +174,12 @@
 <h3>Alertas</h3><ul id="alertList"></ul>
 <h3>Sugestões</h3><ul id="suggestionList"></ul>
 </details>
+<details id="ownerEvolution" hidden>
+<summary>Aprovação de melhorias</summary>
+<button class="action" type="button" id="loadEvolutionProposals">Atualizar propostas</button>
+<p id="ownerEvolutionStatus" role="status"></p>
+<ul id="ownerEvolutionList"></ul>
+</details>
 <p class="hint">A interface Axyntora utiliza o backend local da Ashley e do Ashen. Recursos externos dependem da disponibilidade e das permissões da API configurada.</p>
 </section>
 </main>
@@ -328,6 +334,7 @@ let visiblePersona='Ashley';
 let accountFirstName='', accountIsAdmin=false;
 function showAccountWelcome(profile){
  accountIsAdmin=profile.is_admin===true;
+ $('ownerEvolution').hidden=profile.can_approve_evolution!==true;
  $('visionLegacy').hidden=!(accountIsAdmin&&['127.0.0.1','localhost','[::1]'].includes(location.hostname));
  accountFirstName=String(profile.full_name||'').trim().split(/\s+/)[0];
  renderPersonaMessages();
@@ -497,6 +504,40 @@ async function jsonFetch(path,options={}){
  const r=await fetch(endpoint(path),options); let data={}; try{data=await r.json()}catch{}
  if(!r.ok) throw Error(detail(data,`HTTP ${r.status}`)); return data;
 }
+async function loadEvolutionProposals(){
+ if($('ownerEvolution').hidden)return;
+ const status=$('ownerEvolutionStatus'), list=$('ownerEvolutionList');
+ const refresh=$('loadEvolutionProposals');
+ refresh.disabled=true;
+ status.textContent='Carregando propostas…';
+ list.replaceChildren();
+ try{
+  const data=await jsonFetch('/evolucao/'+USER_ID);
+  const proposals=data.propostas||[];
+  for(const proposal of proposals){
+   const item=document.createElement('li');
+   item.textContent=`${proposal.titulo} · ${proposal.estado}`;
+   if(['PROPOSTA','AGUARDANDO_APROVACAO'].includes(proposal.estado)){
+    const approve=document.createElement('button');
+    approve.type='button';approve.className='action';approve.textContent='Aprovar para teste';
+    approve.onclick=async()=>{
+     approve.disabled=true;
+     try{
+      await jsonFetch('/evolucao/'+encodeURIComponent(proposal.id)+'/aprovar?user_id='+USER_ID,{method:'POST'});
+      await loadEvolutionProposals();
+      status.textContent='Proposta aprovada para teste.';
+     }catch(error){status.textContent=error.message;approve.disabled=false;}
+    };
+    item.append(' ',approve);
+   }
+   list.append(item);
+  }
+  status.textContent=proposals.length?'':'Nenhuma proposta para revisar nesta conta.';
+ }catch(error){status.textContent=error.message;}
+ finally{refresh.disabled=false;}
+}
+$('loadEvolutionProposals').onclick=loadEvolutionProposals;
+
 function answerOf(d){return d.answer||d.resposta||d.analise||d.text||d.resultado||'Operação concluída.'}
 function urlOf(d){return d.url||d.arquivo_url||d.video_url||d.image_url||d.imagem_url||d.download_url||''}
 

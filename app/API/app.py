@@ -187,13 +187,17 @@ def admin_usuarios_resumo(request: Request):
 
 @app.get('/auth/me')
 def auth_me(request: Request):
-    token=request.headers.get('authorization','').removeprefix('Bearer ').strip()
-    return ashley_auth.profile(ashley_auth.identity(token))
+    token = request.headers.get('authorization', '').removeprefix('Bearer ').strip()
+    uid = ashley_auth.identity(token)
+    account = ashley_auth.profile(uid)
+    return {**account, 'can_approve_evolution': ashley_auth.is_evolution_owner(uid, account)}
 
 @app.post('/auth/profile')
 def auth_profile(data: ProfileUpdate, request: Request):
-    token=request.headers.get('authorization','').removeprefix('Bearer ').strip()
-    return ashley_auth.update_profile(ashley_auth.identity(token),data.full_name,data.birth_date,data.guardian_email)
+    token = request.headers.get('authorization', '').removeprefix('Bearer ').strip()
+    uid = ashley_auth.identity(token)
+    account = ashley_auth.update_profile(uid, data.full_name, data.birth_date, data.guardian_email)
+    return {**account, 'can_approve_evolution': ashley_auth.is_evolution_owner(uid, account)}
 
 @app.post('/auth/logout')
 def auth_logout(request: Request):
@@ -213,13 +217,10 @@ async def auth_guard(request: Request, call_next):
         uid=ashley_auth.identity(token)
         account=ashley_auth.profile(uid)
         request.state.account = account
-        # Controle administrativo dos motores de evolucao.
-        if (
-            path in ('/evolucao', '/evolucao-v11')
-            or path.startswith('/evolucao/')
-            or path.startswith('/evolucao-v11/')
-        ):
-            ashley_auth.require_admin(token)
+        # Approval and execution controls use the configured owner account.
+        if path.split('/', 2)[1] in {'evolucao', 'evolucao-v11'}:
+            if not ashley_auth.is_evolution_owner(uid, account):
+                raise HTTPException(403, 'A evolução é restrita à conta proprietária.')
         if os.getenv('ASHLEY_COMMERCIAL_MODE', '0') == '1' and account['age_group'] != 'adult':
             return JSONResponse({'detail':'Acesso comercial restrito a maiores de 18 anos.'},status_code=403)
         if path not in {'/auth/me','/auth/logout','/auth/profile','/auth/guardian/children','/auth/guardian/decision'} and not account['access_ready']:

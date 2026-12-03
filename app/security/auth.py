@@ -60,6 +60,17 @@ def profile(user_id):
     if not r: raise HTTPException(401,'Usuário não encontrado.')
     group=age_group(r[3]); approved=bool(r[5]); return {'user_id':r[0],'email':r[1],'full_name':r[2], 'birth_date':r[3], 'age_group':group, 'guardian_email':r[4], 'guardian_approved':approved, 'profile_complete':bool(r[2] and r[3]), 'access_ready':bool(r[2] and r[3]) and (group=='adult' or approved), 'is_admin':bool(r[6])}
 
+def is_evolution_owner(user_id, account):
+    configured = os.getenv('ASHLEY_EVOLUTION_OWNER_USER_ID', '').strip()
+    return (
+        configured.isascii() and configured.isdecimal() and int(configured) > 0
+        and str(user_id) == configured
+        and account.get('is_admin') is True
+        and account.get('age_group') == 'adult'
+        and account.get('access_ready') is True
+    )
+
+
 def update_profile(user_id, full_name, birth_date, guardian_email=None):
     name,born=validate_profile(full_name,birth_date)
     group=age_group(born)

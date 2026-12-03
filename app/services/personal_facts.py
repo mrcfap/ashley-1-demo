@@ -10,8 +10,8 @@ def norm(s):
 
 SLOTS = {
     'cachorro': ('cachorro', 'cao', 'pet', 'animal de estimacao', 'nome cachorro', 'nome do cachorro', 'nome do meu cachorro', 'nome do cao', 'meu cachorro', 'meu cao', 'animal estimacao'),
-    'pseudonimo': ('pseudonimo', 'pseudonimo literario', 'nome artistico', 'nome de autor', 'meu pseudonimo'),
-    'time': ('time', 'time do coracao', 'time favorito', 'clube de futebol', 'clube', 'meu time'),
+    'pseudonimo': ('pseudonimo', 'pseudonimo literario', 'nome artistico', 'nome de autor', 'meu pseudonimo', 'pseudonimo usuario', 'nome autor'),
+    'time': ('time', 'time do coracao', 'time favorito', 'clube de futebol', 'clube', 'meu time', 'time coracao', 'time usuario'),
     'obras': ('obras', 'livros', 'minhas obras', 'meus livros', 'bibliografia', 'titulos publicados',
               'obras publicadas', 'livros publicados', 'obras literarias', 'livros de minha autoria'),
 }
@@ -27,6 +27,15 @@ def clean_value(slot, value):
     value = str(value).strip().strip('"“” .')
     if slot == 'obras':
         return value if 0 < len(value) <= 500 and norm(value) not in {'nao sei', 'nenhum', 'nao consta', 'desconhecido', 'nao informado'} else None
+    modelos = {
+        'cachorro': r'(?:o nome do cachorro do usu[aá]rio (?:é|e) |o cachorro do usu[aá]rio se chama )(.+)',
+        'pseudonimo': r'o usu[aá]rio (?:utiliza|usa) o pseud[oô]nimo (.+?)(?: para autoria de suas obras)?',
+        'time': r'(?:o time (?:do cora[cç][aã]o )?do usu[aá]rio (?:é|e) |o usu[aá]rio torce (?:para o |pelo ))(.+)',
+    }
+    if slot in modelos:
+        frase = re.fullmatch(modelos[slot], value, re.I)
+        if frase:
+            value = frase[1]
     value = re.sub(r'^(?:o |a )?(?:meu |minha |seu |sua )?(?:cachorro|cão|pet|pseudônimo(?: literário)?|time(?: do coração)?)\s+(?:se chama|é|e)\s+', '', value, flags=re.I)
     if not re.fullmatch(r'[\wÀ-ÿ]+(?:[ -][\wÀ-ÿ]+){0,5}', value) or len(value)>80:
         return None
@@ -100,8 +109,44 @@ def _resolve_legacy(store, uid, message):
     return None
 
 
+_CRIADOR = re.compile(r'quem (?:desenvolveu|criou|programou) (?:a )?axyntora')
+_NOME = re.compile(r'[\wÀ-ÿ]+(?:[ -][\wÀ-ÿ]+){0,5}')
+
+
+def _responder_identidades(store, uid, mensagem):
+    partes = [parte.strip(' ?. !') for parte in re.split(r'[,;]+', mensagem) if parte.strip(' ?. !')]
+    if not partes or len(partes) > 5:
+        return None
+    criador = _CRIADOR.fullmatch(norm(partes[0]))
+    if not criador and (len(partes) < 2 or not norm(partes[0]).startswith('quem e ')):
+        return None
+    respostas = []
+    for index, trecho in enumerate(partes):
+        if _CRIADOR.fullmatch(norm(trecho)):
+            from app.security.auth import is_evolution_owner, profile
+            conta = profile(uid)
+            if is_evolution_owner(uid, conta):
+                respostas.append(f'Você, {conta["full_name"]}, desenvolveu a Axyntora.')
+            else:
+                respostas.append('A Axyntora foi desenvolvida pelo proprietário da plataforma.')
+            continue
+        consulta = re.match(r'^quem\s+[ée]\s+(.+)$', trecho, re.I)
+        nome = consulta[1].strip() if consulta else trecho if index else ''
+        if not _NOME.fullmatch(nome):
+            return None
+        memoria = _resolve_legacy(store, uid, f'Quem é {nome}')
+        if memoria is None:
+            respostas.append(f'{nome}: não encontrei uma relação confirmada na memória desta conta.')
+        else:
+            respostas.append(f'{nome}: {memoria[0].lower()}{memoria[1:]}')
+    return '\n'.join(respostas)
+
+
 def resolve(store, uid, message):
     """Open vocabulary for explicitly requested facts; preserve legacy aliases."""
+    identidades = _responder_identidades(store, uid, message)
+    if identidades is not None:
+        return identidades
     legacy = _resolve_legacy(store, uid, message)
     if legacy is not None:
         return legacy
