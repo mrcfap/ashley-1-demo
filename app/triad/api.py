@@ -226,7 +226,7 @@ async def converse(req: ConversationRequest, user_id: str = Depends(identity)):
     import time
     request_started = time.perf_counter()
     supplied_context = _validated_context(req.context)
-    music = music_request(req.message)
+    music = await music_request(req.message)
     if music:
         if req.session_id is not None:
             _get_session(user_id, req.session_id)

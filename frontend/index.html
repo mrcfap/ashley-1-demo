@@ -438,9 +438,14 @@ function add(text,role='assistant'){
 }
 function renderAttachment(container,item){
  if(item.youtube_url){
-  try{const url=new URL(item.youtube_url);if(url.origin==='https://www.youtube.com'&&url.pathname==='/results'){
-   const a=document.createElement('a');a.className='action';a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';a.textContent='▶ Abrir no YouTube';container.appendChild(a);
-  }}catch(e){}
+  try{
+   const url=new URL(item.youtube_url);
+   const video=url.pathname==='/watch'&&/^[A-Za-z0-9_-]{11}$/.test(url.searchParams.get('v')||'');
+   if(url.origin==='https://www.youtube.com'&&(video||url.pathname==='/results')){
+    const a=document.createElement('a');a.className='action';a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';
+    a.textContent=video?'▶ Abrir faixa no YouTube':'▶ Abrir no YouTube';container.appendChild(a);
+   }
+  }catch(e){}
  }
  if(item.preview){
   const el=document.createElement(item.type==='image'?'img':item.type==='music'?'audio':'video');
