@@ -1,5 +1,6 @@
 from app.services.idioma import voz_edge
 import os
+import logging
 import base64
 import asyncio
 import uuid
@@ -115,7 +116,9 @@ class GeminiService:
                 falhas.append("empty")
             except asyncio.TimeoutError:
                 falhas.append("timeout")
+                logging.getLogger("ashley.chat").warning("Gemini timeout modelo=%s", model)
             except Exception as exc:
+                logging.getLogger("ashley.chat").warning("Gemini falha modelo=%s tipo=%s", model, type(exc).__name__)
                 msg = str(exc).lower()
                 if any(x in msg for x in ("429", "resource_exhausted", "rate limit", "too_many_requests", "quota")):
                     falhas.append("quota")
@@ -125,6 +128,7 @@ class GeminiService:
                     falhas.append("temporary")
                 else:
                     raise HTTPException(502, "Falha ao consultar o modelo de IA. Consulte os registros do servidor.") from exc
+        logging.getLogger("ashley.chat").warning("Gemini resultado falhas=%s", falhas)
         if falhas and all(x == "quota" for x in falhas):
             raise HTTPException(429, "Cota dos modelos de IA esgotada. Aguarde a renovação ou configure outra cota.")
         if "timeout" in falhas:

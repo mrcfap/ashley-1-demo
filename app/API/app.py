@@ -22,6 +22,7 @@ from app.security import auth as ashley_auth
 from app.core.orquestrador import OrquestradorAshley
 from app.services.gemini_service import GeminiService
 from app.services.ollama_local import chat_local, descrever_imagem_local
+from app.services.chat_resilience import simple_math, capability_question, internal_update_question, chat_provider
 from app.core.capacidades import inventario, contexto_capacidades
 from app.core.identidade_evolutiva import IdentidadeEvolutiva
 from app.core.continuidade_visual import registrar_teste, testes_registrados
@@ -617,6 +618,18 @@ async def chat(data: ChatInput, request: Request):
         if resposta_identidade is not None:
             return {"answer": resposta_identidade, "persona": persona, "language": "pt-BR",
                     "user_id": data.user_id, "model": "identidade-conversa"}
+    if idioma in ("pt-BR", "auto"):
+        resposta_rapida = simple_math(data.message)
+        if capability_question(data.message):
+            itens = capacidades()["capacidades"]
+            descricoes = [item["descricao"] for item in itens.values() if item["modulo_instalado"]]
+            resposta_rapida = "Tenho módulos para " + "; ".join(descricoes) + ". A disponibilidade de cada recurso depende da configuração e dos testes reais."
+        elif internal_update_question(data.message):
+            resposta_rapida = ("As melhorias podem fortalecer minha memória, iniciativa e integração de recursos. "
+                               "Ainda preciso verificar os testes e o estado da versão publicada para avaliar o resultado de hoje com segurança.")
+        if resposta_rapida is not None:
+            return {"answer": resposta_rapida, "persona": persona, "language": "pt-BR",
+                    "user_id": data.user_id, "model": "resposta-local-verificavel"}
     oq = orquestrador(data.user_id)
     try:
         def registrar_feedback_evolucao():
@@ -659,7 +672,11 @@ async def chat(data: ChatInput, request: Request):
     logger_chat.warning("CHAT contexto preparado em %.1fs", time.monotonic() - inicio_chat)
     from app.services.memoria_episodica import contexto_fatos
     fatos_vigentes = await asyncio.to_thread(contexto_fatos, data.user_id, data.message)
-    mem = memoria_longa.contexto(data.user_id, data.message, limite=8)
+    try:
+        mem = await asyncio.wait_for(asyncio.to_thread(memoria_longa.contexto, data.user_id, data.message, limite=8), timeout=MEMORY_TIMEOUT_SECONDS)
+    except Exception:
+        logger_chat.exception("CHAT contexto de memoria indisponivel")
+        mem = ""
 
     age_group = perfil_usuario['age_group']
     contexto_identidade = (
@@ -836,7 +853,8 @@ CONTEXTO DO ORQUESTRADOR:
         raise HTTPException(status_code=504, detail="Tempo esgotado antes da chamada ao modelo.")
     # V45 NEXUS: timeout e isolamento de falhas na chamada externa.
     # A chamada é executada uma vez; repetir pedidos ao modelo poderia gerar custos duplicados.
-    provedor = os.getenv('ASHLEY_CHAT_PROVIDER', 'ollama').strip().lower()
+    provedor = chat_provider(gemini.configured)
+    logger_chat.warning("CHAT chamada provedor=%s restante=%.1fs", provedor, restante)
     if provedor not in ('ollama', 'gemini'):
         raise HTTPException(status_code=503, detail='Provedor de chat inválido.')
     if os.getenv('ASHLEY_HYBRID_ROUTER_ENABLED', '0').lower() in ('1','true','yes','on'):
@@ -861,7 +879,7 @@ CONTEXTO DO ORQUESTRADOR:
     else:
         timeout_provedor = restante
         if provedor == 'gemini':
-            timeout_provedor = min(restante, max(12, int(os.getenv('ASHLEY_GEMINI_TOTAL_TIMEOUT_SECONDS', '35'))))
+            timeout_provedor = min(restante, max(12, int(os.getenv('ASHLEY_GEMINI_TOTAL_TIMEOUT_SECONDS', '50'))))
         result_gemini = await oq.nexus_v45.execute_safe_async(
             (lambda: chat_local(system=system, message=data.message, history=data.history))
             if provedor == 'ollama' else
@@ -870,7 +888,7 @@ CONTEXTO DO ORQUESTRADOR:
             fallback_value=None, timeout=timeout_provedor,
             service=('ollama_local_chat' if provedor == 'ollama' else 'gemini_chat'), retries=0,
         )
-    if result_gemini is None and provedor == 'gemini' and os.getenv('ASHLEY_OLLAMA_FALLBACK', '1').strip().lower() in ('1','true','yes','on'):
+    if result_gemini is None and provedor == 'gemini' and os.getenv('ASHLEY_OLLAMA_FALLBACK', '0' if os.getenv('RENDER', '').lower() == 'true' else '1').strip().lower() in ('1','true','yes','on'):
         # Fallback somente para chat de texto; preserva persona, contexto e politicas.
         # Não repete ações externas. Usa apenas o tempo restante da requisição.
         tempo_fallback = CHAT_TIMEOUT_SECONDS - (time.monotonic() - inicio_chat)

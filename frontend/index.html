@@ -535,7 +535,7 @@ async function fetchArtifact(path){
  return r.blob();
 }
 async function jsonFetch(path,options={}){
- const timeout=AbortSignal.timeout(path.startsWith('/chat')?45000:120000);
+ const timeout=AbortSignal.timeout(path.startsWith('/chat')?150000:120000);
  const signal=options.signal?AbortSignal.any([options.signal,timeout]):timeout;
  let r,data={};
  try{r=await fetch(endpoint(path),{...options,signal});try{data=await r.json()}catch(err){if(signal.aborted)throw err}}
