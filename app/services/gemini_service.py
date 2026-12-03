@@ -84,7 +84,6 @@ class GeminiService:
 
     async def chat_com_fallback(self, system, message, history, *, budget_seconds=None):
         """Tenta cada modelo uma vez; reporta limites sem expor credenciais."""
-        client = self._client()
         texto_historico = "\n".join(
             f'{x.get("role", "user")}: {x.get("content", "")[:3000]}'
             for x in history[-12:]
@@ -93,52 +92,57 @@ class GeminiService:
         entrada = f"{system}\n\nHISTÓRICO:\n{texto_historico}\n\nUSUÁRIO:\n{message}"
         from app.services.chat_jobs import current_job, progress
         long_job = current_job.get() is not None
-        timeout_modelo = max(8, min(180 if long_job else 45, int(os.getenv("ASHLEY_MODEL_TIMEOUT_SECONDS", "120" if long_job else "25"))))
+        timeout_modelo = max(8, min(180 if long_job else 45, int(os.getenv("ASHLEY_MODEL_TIMEOUT_SECONDS", "45" if long_job else "25"))))
         deadline = monotonic() + budget_seconds - 0.5 if budget_seconds is not None else None
         falhas = []
-        for index, model in enumerate(self.chat_models):
-            progress(f"Consultando modelo {index + 1} de {len(self.chat_models)}")
-            timeout = timeout_modelo
-            if deadline is not None:
-                remaining = deadline - monotonic()
-                if remaining <= 0:
+        client = self._client()
+        try:
+            for index, model in enumerate(self.chat_models):
+                progress(f"Consultando modelo {index + 1} de {len(self.chat_models)}")
+                timeout = timeout_modelo
+                if deadline is not None:
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        falhas.append("timeout")
+                        break
+                    later = len(self.chat_models) - index - 1
+                    # Reserve time for the next models while allowing fast failures to pass on their budget.
+                    available = max(remaining / (later + 1), remaining - 7 * later)
+                    timeout = min(timeout_modelo, available)
+                try:
+                    inter = await asyncio.wait_for(
+                        client.aio.models.generate_content(model=model, contents=entrada),
+                        timeout=timeout,
+                    )
+                    texto = getattr(inter, "text", None)
+                    if texto and texto.strip():
+                        return texto.strip(), model
+                    falhas.append("empty")
+                except asyncio.TimeoutError:
                     falhas.append("timeout")
-                    break
-                later = len(self.chat_models) - index - 1
-                # Reserve time for the next models while allowing fast failures to pass on their budget.
-                available = max(remaining / (later + 1), remaining - 7 * later)
-                timeout = min(timeout_modelo, available)
-            try:
-                inter = await asyncio.wait_for(
-                    asyncio.to_thread(client.interactions.create, model=model, input=entrada),
-                    timeout=timeout,
-                )
-                texto = getattr(inter, "output_text", None)
-                if texto and texto.strip():
-                    return texto.strip(), model
-                falhas.append("empty")
-            except asyncio.TimeoutError:
-                falhas.append("timeout")
-                logging.getLogger("ashley.chat").warning("Gemini timeout modelo=%s", model)
-            except Exception as exc:
-                logging.getLogger("ashley.chat").warning("Gemini falha modelo=%s tipo=%s", model, type(exc).__name__)
-                msg = str(exc).lower()
-                if any(x in msg for x in ("429", "resource_exhausted", "rate limit", "too_many_requests", "quota")):
-                    falhas.append("quota")
-                elif any(x in msg for x in ("404", "not_found", "not found", "unsupported")):
-                    falhas.append("model")
-                elif self._retryable(exc) or any(x in msg for x in ("502", "504", "bad gateway")):
-                    falhas.append("temporary")
-                else:
-                    raise HTTPException(502, "Falha ao consultar o modelo de IA. Consulte os registros do servidor.") from exc
-        logging.getLogger("ashley.chat").warning("Gemini resultado falhas=%s", falhas)
-        if falhas and all(x == "quota" for x in falhas):
-            raise HTTPException(429, "Cota dos modelos de IA esgotada. Aguarde a renovação ou configure outra cota.")
-        if "timeout" in falhas:
-            raise HTTPException(504, "Os modelos de IA não responderam dentro do tempo configurado.")
-        if "quota" in falhas:
-            raise HTTPException(503, "Alguns modelos atingiram a cota e os demais estão indisponíveis.")
-        raise HTTPException(503, "Modelos de IA indisponíveis. Verifique a configuração e tente mais tarde.")
+                    logging.getLogger("ashley.chat").warning("Gemini timeout modelo=%s", model)
+                except Exception as exc:
+                    logging.getLogger("ashley.chat").warning("Gemini falha modelo=%s tipo=%s codigo=%s", model, type(exc).__name__, getattr(exc, "code", None))
+                    msg = str(exc).lower()
+                    if any(x in msg for x in ("429", "resource_exhausted", "rate limit", "too_many_requests", "quota")):
+                        falhas.append("quota")
+                    elif any(x in msg for x in ("404", "not_found", "not found", "unsupported")):
+                        falhas.append("model")
+                    elif self._retryable(exc) or any(x in msg for x in ("502", "504", "bad gateway")):
+                        falhas.append("temporary")
+                    else:
+                        raise HTTPException(502, "Falha ao consultar o modelo de IA. Consulte os registros do servidor.") from exc
+            logging.getLogger("ashley.chat").warning("Gemini resultado falhas=%s", falhas)
+            if falhas and all(x == "quota" for x in falhas):
+                raise HTTPException(429, "Cota dos modelos de IA esgotada. Aguarde a renovação ou configure outra cota.")
+            if "timeout" in falhas:
+                raise HTTPException(504, "Os modelos de IA não responderam dentro do tempo configurado.")
+            if "quota" in falhas:
+                raise HTTPException(503, "Alguns modelos atingiram a cota e os demais estão indisponíveis.")
+            raise HTTPException(503, "Modelos de IA indisponíveis. Verifique a configuração e tente mais tarde.")
+        finally:
+            await client.aio.aclose()
+            client.close()
 
     async def analisar_arquivo_com_fallback(self, path: Path, prompt: str):
         client = self._client()
