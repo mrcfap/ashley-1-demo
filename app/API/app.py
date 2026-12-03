@@ -597,6 +597,13 @@ async def chat(data: ChatInput):
     if idioma in ("pt-BR", "auto"):
         from app.services.identidade_conversa import responder_identidade
         from app.services.memoria_compartilhada import responder_lembrete
+        from app.services.personal_facts import resposta_memoria_pessoal
+        pessoal = await resposta_memoria_pessoal(
+            memoria_longa, data.user_id, data.message, timeout=MEMORY_TIMEOUT_SECONDS
+        )
+        if pessoal is not None:
+            return {"answer": pessoal, "persona": persona, "language": "pt-BR",
+                    "user_id": data.user_id, "model": "personal-facts"}
         lembrete = await asyncio.to_thread(responder_lembrete, data.user_id, data.message)
         if lembrete is not None:
             return {"answer": lembrete, "persona": persona, "language": "pt-BR",

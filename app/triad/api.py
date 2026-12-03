@@ -384,7 +384,13 @@ async def _execute_conversation(req, user_id, session_id, history, supplied_cont
     from app.services.memoria_compartilhada import responder_lembrete
     from app.services.memoria_episodica import contexto_fatos
 
-    lembrete = await asyncio.to_thread(responder_lembrete, user_id, req.message)
+    from app.API.app import memoria_longa, MEMORY_TIMEOUT_SECONDS
+    from app.services.personal_facts import resposta_memoria_pessoal
+
+    pessoal = await resposta_memoria_pessoal(
+        memoria_longa, int(user_id) if str(user_id).isdecimal() else user_id, req.message, timeout=MEMORY_TIMEOUT_SECONDS
+    )
+    lembrete = pessoal if pessoal is not None else await asyncio.to_thread(responder_lembrete, user_id, req.message)
     somente_ashen = bool(re.match(r"^\s*ashen[, ]+(?:responda|contribua)\b", req.message, re.I))
     agentes = ['Ashen'] if somente_ashen else ['Ashley', 'Ashen', 'Ashley', 'Ashen'][:req.turns]
     memoria_exata = _recuperar_primeira_mensagem_usuario(req.message, history)
@@ -401,7 +407,7 @@ async def _execute_conversation(req, user_id, session_id, history, supplied_cont
     for i, agent in enumerate(agentes):
         if lembrete is not None:
             # Uma única leitura/escrita por pedido, sem pedir ao modelo para adivinhar.
-            transcript.append({'agent': agent, 'text': lembrete, 'model': 'memoria-compartilhada',
+            transcript.append({'agent': agent, 'text': lembrete, 'model': 'personal-facts' if pessoal is not None else 'memoria-compartilhada',
                                'elapsed_seconds': 0})
             break
         if social:

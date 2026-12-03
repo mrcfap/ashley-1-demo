@@ -107,6 +107,17 @@ class MemoriaLongoPrazo:
             """, (user_id, user_id))
             c.commit()
 
+    def fatos_confirmados(self, user_id):
+        with self._conn() as c:
+            rows = c.execute("SELECT chave, conteudo FROM memoria_longo_prazo WHERE user_id=? AND categoria=? ORDER BY atualizado_em DESC", (user_id, 'fato_pessoal_confirmado')).fetchall()
+        return [dict(row) for row in rows]
+
+    def entradas_recentes(self, user_id):
+        """Recover explicit user statements only, scoped to authenticated account."""
+        with self._conn() as c:
+            rows = c.execute("SELECT entrada FROM interacoes_longo_prazo WHERE user_id=? ORDER BY id DESC LIMIT 5000", (user_id,)).fetchall()
+        return [dict(row)['entrada'] for row in rows]
+
     @staticmethod
     def _normalizar(texto):
         texto = unicodedata.normalize("NFKD", str(texto or "").casefold())
