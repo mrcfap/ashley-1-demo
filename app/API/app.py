@@ -82,6 +82,8 @@ app = FastAPI(
 
 from app.API.cognitivo_router import router as cognitivo_router
 app.include_router(cognitivo_router)
+from app.API.music_router import Command as MusicCommand, handle_command as handle_music_command, router as music_router
+app.include_router(music_router)
 
 # Security Core: limites de autenticação e cabeçalhos HTTP.
 from app.security.security_core import security_middleware
@@ -216,7 +218,7 @@ async def auth_guard(request: Request, call_next):
         token=request.headers.get('authorization','').removeprefix('Bearer ').strip()
         uid=ashley_auth.identity(token)
         account=ashley_auth.profile(uid)
-        request.state.account = account
+        request.state.account = {**account, "user_id": uid}
         # Approval and execution controls use the configured owner account.
         if path.split('/', 2)[1] in {'evolucao', 'evolucao-v11'}:
             if not ashley_auth.is_evolution_owner(uid, account):
@@ -546,16 +548,18 @@ def limpar_acompanhamento_conexao(data: ConexaoExcluir, request: Request):
 
 
 @app.post("/chat")
-async def chat(data: ChatInput):
+async def chat(data: ChatInput, request: Request):
     idioma = idioma_conversa(data.language, data.message)
     from app.nextgen.engines import SentinelV83
     if SentinelV83().precheck_request(data.message)['blocked']:
         raise HTTPException(status_code=403, detail="Solicitação bloqueada pela política de segurança.")
     persona = data.persona if data.persona in ("Ashley", "Ashen") else "Ashley"
-    from app.services.youtube_music import music_request
-    music = await music_request(data.message)
-    if music:
-        return {**music, "persona": persona, "language": "pt-BR", "user_id": data.user_id}
+    account = request.state.account
+    if account["age_group"] == "adult":
+        music = await handle_music_command(account, MusicCommand(message=data.message))
+        if music:
+            return {**music, "music_action": True, "persona": persona, "language": "pt-BR",
+                    "user_id": data.user_id, "model": "music"}
     from app.architecture_diagnostics import responder_evolucao
     from app.services.pendencias import responder_pendencias
 

@@ -51,6 +51,13 @@
 .dual-portraits img{width:100%;height:100%;object-fit:cover;object-position:center 25%}
 .dual-portraits figcaption{position:absolute;bottom:48px;inset-inline:8px;z-index:3;text-align:center;color:white;font-weight:700;text-shadow:0 1px 5px black}
 .avatar.dual-active>#portrait,.avatar.dual-active>#faceCanvas,.avatar.dual-active>#digitalAvatar,.avatar.dual-active>#avatarMode{display:none}
+
+#musicPlayer, .music-offer{margin:12px 0; padding:12px; border:1px solid #45536f; border-radius:10px}
+#musicPlayerFrame iframe{width:100%; height:clamp(200px,45vw,360px); border:0}
+.music-playlist-row{display:flex; align-items:center; gap:12px; margin:8px 0}
+.music-playlist-row[hidden], #musicTransport[hidden], #musicOfferText:empty, #musicStatus:empty{display:none}
+.music-playlist-row img,.music-cover-placeholder{display:grid; place-items:center; width:58px; height:58px; object-fit:cover; border-radius:6px; background:#293850}
+.music-playlist-row button{margin-left:auto}
 </style>
 <link rel="icon" type="image/png" href="/static/icone_axyntora.png">
 <style>
@@ -85,9 +92,31 @@
 <span id="pApi" class="pill">API</span><span id="pWeb" data-t="internet" class="pill">🌐 Internet</span><span id="pMem" data-t="memory" class="pill">🧠 Memória</span><span id="pFile" data-t="file" class="pill">📎 Arquivos</span><span id="pImg" data-t="image" class="pill">🖼️ Imagem</span><span id="pVid" data-t="video" class="pill">🎬 Vídeo</span><span id="pTts" data-t="voice" class="pill">🔊 Voz</span><span id="pVision" data-t="vision" class="pill">👁️ Visão</span>
 </div>
 
-<section id="musicPlayer" hidden aria-label="Player do YouTube">
+<div id="musicOffer" class="music-offer" hidden>
+<p id="musicOfferText"></p>
+<button class="action" type="button" id="musicAccept">Ouvir agora</button>
+<button class="action" type="button" id="musicDecline">Agora não</button>
+</div>
+<section id="musicPlayer" hidden aria-label="Player de música">
+<div id="musicTrack" class="music-playlist-row" hidden>
+<img id="musicCover" alt="">
+<div><strong id="musicTitle"></strong><div id="musicArtist"></div></div>
+</div>
 <div id="musicPlayerFrame"></div>
+<p id="musicStatus" role="status"></p>
+<div id="musicTransport" class="actions" hidden>
+<button class="action" type="button" id="musicPause">Pausar</button>
+<button class="action" type="button" id="musicResume">Continuar</button>
+<button class="action" type="button" id="musicSkip">Pular</button>
+<button class="action" type="button" id="musicLike" aria-pressed="false">Gostei</button>
 <button class="action" type="button" id="closeMusicPlayer">Fechar player</button>
+</div>
+<div class="actions">
+<button class="action" type="button" id="musicSave">❤️ Salvar na Playlist</button>
+<button class="action" type="button" id="musicCreate">➕ Criar Playlist</button>
+<button class="action" type="button" id="musicLists">🎵 Minhas Playlists</button>
+</div>
+<div id="musicPlaylistList" hidden></div>
 </section>
 <div id="messages" class="messages" aria-live="polite"><div class="message" data-t="welcome">Olá, eu sou a Ashley. Em que posso te ajudar?</div></div>
 
@@ -192,6 +221,7 @@
 <div class="modal-actions"><button class="btn" id="musicMic" type="button" hidden>🎙 Pedir por voz</button><button class="btn" id="cancelModal" data-t="close">Cancelar</button><button class="btn primary" id="runModal" data-t="run">Executar</button></div>
 </div></div>
 
+<script src="/static/music-player.js"></script>
 <script>
 const _ashleyNativeFetch=window.fetch.bind(window);
 window.fetch=(url,opts={})=>{
@@ -339,6 +369,7 @@ function showAccountWelcome(profile){
  accountFirstName=String(profile.full_name||'').trim().split(/\s+/)[0];
  renderPersonaMessages();
  prepareEntryFace(profile);
+ void musicUI.welcome(profile);
 }
 function renderPersonaMessages(){
  const container=$('messages'); container.replaceChildren();
@@ -397,8 +428,11 @@ async function dualChat(message,{playMusic=false}={}){
   body:JSON.stringify({message:pedidoComite?pedidoComite[1]:message,turns:pedidoComite?4:2,session_id:dualSession,context:dualSession?[]:dualContext})
  });
  if(data.youtube_url){
-  if(playMusic)showMusicPlayer(data.youtube_url);
   addArtifact(answerOf(data),'Dupla',{youtube_url:data.youtube_url});
+  return;
+ }
+ if(data.music_action){
+  if(!await musicUI.respond(data))add(answerOf(data),'system');
   return;
  }
  dualSession=data.session_id;
@@ -751,14 +785,15 @@ $('testVoice').onclick=()=>{
 };
 
 async function chat(msg,{playMusic=false}={}){
+ if(await musicUI.input(msg,playMusic))return;
  if(dualMode)return dualChat(msg,{playMusic});
  const p=$('persona').value;
  const language=i18n.language;
  const data=await jsonFetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:msg,persona:p,user_id:USER_ID,history:histories[p],language})});
  if(data.youtube_url){
-  if(playMusic)showMusicPlayer(data.youtube_url);
   addArtifact(answerOf(data),p,{youtube_url:data.youtube_url});return;
  }
+ if(data.music_action&&await musicUI.respond(data))return;
  const ans=answerOf(data); if(p!==visiblePersona){personaMessages[p].push({text:ans,role:'assistant'})}else add(ans); histories[p].push({role:'user',content:msg},{role:'assistant',content:ans}); histories[p]=histories[p].slice(-16); if(p===visiblePersona&&language===i18n.language)speak(ans,false,data.language||language);
 }
 
@@ -889,26 +924,11 @@ $('docBtn').onclick=async()=>{
 function renderFile(){$('filePreview').classList.toggle('show',!!selectedFile);$('fileName').textContent=selectedFile?`📎 ${selectedFile.name} — ${(selectedFile.size/1024/1024).toFixed(2)} MB`:''}
 $('clearFile').onclick=()=>{selectedFile=null;$('fileInput').value='';renderFile()};
 
-function closeMusicPlayer(){
- $('musicPlayerFrame').replaceChildren();
- $('musicPlayer').hidden=true;
-}
-
-function showMusicPlayer(link){
- closeMusicPlayer();
- const url=new URL(link);
- const id=url.searchParams.get('v')||'';
- if(url.origin!=='https://www.youtube.com'||url.pathname!=='/watch'||!/^[A-Za-z0-9_-]{11}$/.test(id))return;
- const frame=document.createElement('iframe');
- frame.src='https://www.youtube.com/embed/'+id+'?autoplay=1&playsinline=1';
- frame.title='Player de música do YouTube';
- frame.allow='autoplay; encrypted-media; picture-in-picture; fullscreen';
- frame.allowFullscreen=true;
- frame.referrerPolicy='strict-origin-when-cross-origin';
- frame.style='width:100%;height:clamp(200px,45vw,360px);border:0';
- $('musicPlayerFrame').replaceChildren(frame);
- $('musicPlayer').hidden=false;
-}
+const musicUI=createAshleyMusic({
+ element:$, get:jsonFetch, post:postJSON,
+ say:(message, read=true)=>{add(message);if(read)void speak(message,false,'pt-BR','Ashley')},
+ greet:message=>{add(message);void speak(message,false,'pt-BR','Ashley')}
+});
 
 function openModal(mode){
  if(busy)return;
@@ -1313,7 +1333,6 @@ window.addEventListener('pagehide',stopVision);
 
 $('imageBtn').onclick=()=>openModal('image');$('videoBtn').onclick=()=>openModal('video');$('musicBtn').onclick=()=>openModal('music');$('webBtn').onclick=()=>openModal('web');
 $('listenMusicBtn').onclick=()=>openModal('listen');
-$('closeMusicPlayer').onclick=closeMusicPlayer;
 $('cancelModal').onclick=()=>$('modal').classList.remove('show');
 $('modal').onclick=e=>{if(e.target===$('modal'))$('modal').classList.remove('show')};
 
@@ -1325,10 +1344,8 @@ $('runModal').onclick=async()=>{
  $('modal').classList.remove('show');add(prompt,'user');
  if(modalMode==='listen'){
   busy=true;$('send').disabled=true;setState('Buscando música');stop();
-  closeMusicPlayer();
   try{
-   const isRequest=/^(?:(?:ashley|ashen)[, ]+)?(?:por favor[, ]+)?(?:toque|toca|tocar|play|reproduza|reproduzir|coloque|coloca|quero ouvir)\s/i.test(prompt);
-   await chat(isRequest?prompt:'Toque '+prompt,{playMusic:true});
+   await chat(prompt,{playMusic:true});
   }catch(err){add('Erro: '+err.message,'system')}
   finally{busy=false;$('send').disabled=false;setState('Pronta')}
   return;

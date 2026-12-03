@@ -1,9 +1,10 @@
-"""Resolve requested songs to YouTube videos with a search fallback."""
+"""Resolve requested songs to specific YouTube videos."""
 import asyncio
 import re
-import unicodedata
+from difflib import SequenceMatcher
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from app.services.music_catalog import CATALOG, Track, catalog_match, normalized
 from app.tools.ferramentas import FerramentasAshley
 
 _PATTERN = re.compile(
@@ -14,15 +15,21 @@ _PATTERN = re.compile(
 )
 _VIDEO_ID = re.compile(r'[A-Za-z0-9_-]{11}')
 _ALTERNATE = {'cover', 'karaoke', 'reaction', 'tutorial', 'remix', 'legendado', 'live', 'shorts', 'fan'}
-_CONNECTORS = {'do', 'da', 'de', 'dos', 'das', 'por'}
-_SANTA_FE_ALIASES = {
-    ('santa', 'fe', *artist) for artist in [('bon', 'jovi'), ('jon', 'bon', 'jovi')]
-}
 
 
 def _words(text):
-    text = unicodedata.normalize('NFKD', text.casefold())
-    return tuple(re.findall(r'[a-z0-9]+', ''.join(c for c in text if not unicodedata.combining(c))))
+    return normalized(re.sub(r"['’]", "", text)).split()
+
+
+def _similarity(left, right):
+    left, right = "".join(_words(left)), "".join(_words(right))
+    if not left or not right:
+        return 0.0
+    if left == right:
+        return 1.0
+    if min(len(left), len(right)) < 5:
+        return 0.0
+    return SequenceMatcher(None, left, right, autojunk=False).ratio()
 
 
 def _video_id(url):
@@ -38,30 +45,74 @@ def _video_id(url):
     return video if _VIDEO_ID.fullmatch(video) else None
 
 
-def _best_video(query, results):
-    parts = re.split(r'\s+(?:d[oa]s?|de|por)\s+', query, maxsplit=1, flags=re.I)
-    song = parts[0]
-    artist = parts[1] if len(parts) == 2 else ''
-    song_words = set(_words(song))
-    artist_words = set(_words(artist))
-    query_words = song_words | artist_words
-    if len(query_words) < 2 or not song_words or (artist and not artist_words):
-        return None
-    matches = []
+def _candidate_tracks(results, query, style):
+    requested_alternates = set(_words(query)) & _ALTERNATE
     for result in results:
-        video = _video_id(result['url'])
-        title = set(_words(result['titulo']))
-        details = title | set(_words(result['conteudo']))
-        if not video or not song_words <= title or not artist_words <= details:
+        video = _video_id(result.get("url", ""))
+        raw = result.get("titulo", "")
+        if not video or (set(_words(raw)) & _ALTERNATE) - requested_alternates:
             continue
-        if (title & _ALTERNATE) - query_words:
-            continue
-        score = len(title & {'official', 'oficial', 'audio'}) + int(bool(artist_words and artist_words <= title))
-        matches.append((score, video))
-    return max(matches, key=lambda item: item[0])[1] if matches else None
+        clean = re.sub(r"\s+[-–—|]\s+YouTube\s*$", "", raw, flags=re.I)
+        clean = re.sub(
+            r"\s*[\[(](?:(?:official|oficial)\s+(?:music\s+)?(?:audio|video)|"
+            r"(?:audio|video)\s+oficial|lyrics|visualizer|hd|remastered[^\])]*|"
+            r"official\s+lyric\s+video|audio|topic)[\])]\s*$",
+            "", clean, flags=re.I,
+        ).strip()
+        sides = re.split(r"\s+[-–—|]\s+", clean, maxsplit=1)
+        if len(sides) == 2:
+            left, right = (side.strip() for side in sides)
+            yield Track(right[:160], left[:160], style, video), 1
+            yield Track(left[:160], right[:160], style, video), 0
+        elif clean:
+            yield Track(clean[:160], "", style, video), 0
 
 
-async def music_request(message):
+def _score(title, artist, track):
+    title_score = _similarity(title, track.title)
+    if artist:
+        artist_score = _similarity(artist, track.artist)
+        if artist_score < 0.80 or title_score < 0.76:
+            return 0.0
+        return (title_score + artist_score) / 2
+    if not track.artist:
+        return title_score
+    # A request can put the performer before or after the song title.
+    words = _words(title)
+    artist_length = len(_words(track.artist))
+    if len(words) <= artist_length:
+        return title_score
+    return max(
+        title_score,
+        _score(" ".join(words[artist_length:]), " ".join(words[:artist_length]), track),
+        _score(" ".join(words[:-artist_length]), " ".join(words[-artist_length:]), track),
+    )
+
+
+def _best_match(title, artist, candidates):
+    by_video = {}
+    for track, preference in candidates:
+        score = _score(title, artist, track)
+        if score < 0.84:
+            continue
+        entry = (score, preference, track)
+        previous = by_video.get(track.video_id)
+        if previous is None or entry[:2] > previous[:2]:
+            by_video[track.video_id] = entry
+
+    ranked = sorted(by_video.values(), key=lambda entry: entry[:2], reverse=True)
+    if not ranked:
+        return None, False
+    score, _, best = ranked[0]
+    for other_score, _, other in ranked[1:]:
+        if score - other_score >= 0.055:
+            break
+        if best.key != other.key:
+            return None, True
+    return best, False
+
+
+def parse_music_request(message):
     match = _PATTERN.fullmatch(message.strip())
     if not match:
         return None
@@ -71,32 +122,102 @@ async def music_request(message):
     if re.match(r'^(?:o alarme|um alarme|a câmera|o arquivo|a luz|o vídeo da câmera|o código)\b', query, re.I):
         return None
 
-    video = None
-    if not match['action'].casefold().startswith(('procure', 'pesquise')):
-        normalized = tuple(word for word in _words(query) if word not in _CONNECTORS)
-        if normalized in _SANTA_FE_ALIASES:
-            # Official audio supplied to YouTube by Universal Music Group.
-            video = 'tpKd5Fa7798'
-        elif len(normalized) >= 2:
-            try:
-                results = await asyncio.wait_for(
-                    FerramentasAshley().pesquisar_web(f'{query} música site:youtube.com/watch', limite=6),
-                    timeout=4,
-                )
-            except TimeoutError:
-                pass
-            else:
-                if results.sucesso:
-                    video = _best_video(query, results.dados)
+    return match["action"].casefold(), query
 
-    if video:
+
+def _split_track(query):
+    for pattern in (r"\s+[-–—]\s+", r"\s+(?:do|da|por)\s+"):
+        parts = re.split(pattern, query, maxsplit=1, flags=re.I)
+        if len(parts) == 2 and all(part.strip() for part in parts):
+            return tuple(part.strip() for part in parts)
+    return query, ""
+
+
+def is_catalog_artist(name):
+    return any(_similarity(name, track.artist) == 1.0 for group in CATALOG.values() for track in group)
+
+
+def _artist_tracks(name, candidates, known_performer):
+    """Select distinct recordings credited to a clearly identified performer."""
+    by_title = {}
+    for track, orientation in candidates:
+        if not orientation and not known_performer:
+            continue
+        if _similarity(name, track.artist) != 1.0 or _similarity(name, track.title) == 1.0:
+            continue
+        title = "".join(_words(track.title))
+        if title not in by_title and all(track.video_id != picked.video_id for picked in by_title.values()):
+            by_title[title] = track
+    return list(by_title.values())[:5]
+
+
+async def resolve_track(query, artist="", style=""):
+    tracks = await resolve_music_selection(query, artist, style, allow_artist=False)
+    return tracks[0] if tracks else None
+
+
+async def resolve_music_selection(query, artist="", style="", *, allow_artist=True):
+    known = catalog_match(f"{query} {artist}".strip())
+    if known and known.video_id:
+        return [known]
+    title, artist = (query, artist) if artist else _split_track(query)
+    if known:
+        title, artist, style = known.title, known.artist, known.style
+    query_text = f"{title} {artist}".strip()
+    catalog = [(track, 2) for group in CATALOG.values() for track in group if track.video_id]
+    candidates = []
+    artist_only = allow_artist and not artist and not known
+    known_performer = artist_only and is_catalog_artist(title)
+    retry_text = re.sub(r"([^\W\d_])\1+", r"\1", query_text, flags=re.I)
+    queries = dict.fromkeys((query_text, retry_text))
+    provider = FerramentasAshley()
+    try:
+        async with asyncio.timeout(5):
+            for lookup in queries:
+                terms = f"{lookup} maiores sucessos official music video" if known_performer else f"{lookup} música"
+                result = await provider.pesquisar_web(f"{terms} site:youtube.com/watch", limite=8)
+                if result.sucesso:
+                    candidates.extend(_candidate_tracks(result.dados, query_text, style))
+
+                if artist_only:
+                    picks = _artist_tracks(title, candidates + catalog, known_performer)
+                    if len(picks) >= 2:
+                        return picks
+                    if known_performer:
+                        continue
+                match, ambiguous = _best_match(title, artist, candidates + catalog)
+                if match and not (artist_only and _similarity(title, match.artist) == 1.0):
+                    return [match]
+                if ambiguous:
+                    return []
+    except TimeoutError:
+        pass
+    if artist_only:
+        picks = _artist_tracks(title, candidates + catalog, known_performer)
+        if known_performer or len(picks) >= 2:
+            return picks
+    match, _ = _best_match(title, artist, candidates + catalog)
+    if match and not (artist_only and _similarity(title, match.artist) == 1.0):
+        return [match]
+    return []
+
+
+async def music_request(message):
+    parsed = parse_music_request(message)
+    if not parsed and not is_catalog_artist(message):
+        return None
+    action, query = parsed or ("toca", message)
+    if action.startswith(("procure", "pesquise")):
         return {
-            'answer': 'Abra o vídeo da faixa diretamente no YouTube.',
-            'youtube_url': 'https://www.youtube.com/watch?' + urlencode({'v': video}),
-            'model': 'youtube-video-link',
+            "answer": "Encontrei uma busca para essa faixa.",
+            "youtube_url": "https://www.youtube.com/results?" + urlencode({"search_query": query}),
+            "model": "youtube-search-link",
         }
+    tracks = await resolve_music_selection(query)
+    if tracks:
+        answer = f"Vamos de {tracks[0].artist}." if len(tracks) > 1 else f"Encontrei {tracks[0].title}."
+        return {"answer": answer, "music_action": True, "queue": [track.payload() for track in tracks]}
     return {
-        'answer': 'Abra os resultados no YouTube e escolha a música.',
-        'youtube_url': 'https://www.youtube.com/results?' + urlencode({'search_query': query}),
-        'model': 'youtube-search-link',
+        "answer": "Qual é o artista ou o nome completo da faixa?",
+        "music_action": True,
     }
