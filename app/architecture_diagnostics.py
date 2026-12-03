@@ -6,6 +6,7 @@ Não confunde presença com integração ou funcionamento.
 import ast
 import re
 from pathlib import Path
+import unicodedata
 from fastapi import APIRouter
 
 router = APIRouter(prefix='/arquitetura', tags=['Diagnóstico seguro'])
@@ -39,6 +40,33 @@ REFERENCIAS = {
         'V95–V100': 'app/axiom_v95_v100/core.py',
     },
 }
+
+
+def responder_funcoes_do_painel(mensagem):
+    texto = unicodedata.normalize("NFKD", " ".join(mensagem.casefold().split()))
+    texto = "".join(char for char in texto if not unicodedata.combining(char))
+    if not re.match(r"^(?:fale sobre|explique|descreva|como funciona(?:m)?|para que serve(?:m)?|o que (?:e|sao))\b", texto):
+        return None
+
+    partes = []
+    if re.search(r"acompanhamento de bem[ -]estar|bem[ -]estar entre conversas", texto):
+        partes.append(
+            "Acompanhamento de bem-estar entre conversas. Com seu consentimento, a Ashley salva "
+            "uma indicação genérica de bem-estar para retomar o assunto em outra conversa. "
+            "A fala original e diagnósticos ficam fora desse registro. Use «Limpar acompanhamento» "
+            "para apagar a indicação ou desmarque a opção para desativar e limpar o acompanhamento."
+        )
+    if re.search(r"passagem de turno|alertas e sugestoes", texto):
+        partes.append(
+            "Passagem de turno, alertas e sugestões. O painel registra o resumo e as pendências "
+            "de um turno, alertas com prioridade e sugestões de ação para revisão, com consentimento."
+        )
+    if re.search(r"aprovacao de melhorias|aprovar melhorias", texto):
+        partes.append(
+            "Aprovação de melhorias. A conta proprietária pode consultar as propostas de evolução "
+            "e aprová-las no painel. Publicar uma alteração em produção é uma etapa distinta."
+        )
+    return "\n\n".join(partes) or None
 
 
 def responder_evolucao(mensagem):

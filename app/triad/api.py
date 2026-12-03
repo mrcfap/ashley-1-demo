@@ -243,10 +243,10 @@ async def converse(req: ConversationRequest, user_id: str = Depends(identity)):
     session_id = req.session_id or _new_session(user_id)
     key = (user_id, session_id)
     history = _get_session(user_id, session_id)
-    from app.architecture_diagnostics import responder_evolucao
+    from app.architecture_diagnostics import responder_evolucao, responder_funcoes_do_painel
     from app.services.pendencias import responder_pendencias
 
-    resposta_local = responder_evolucao(req.message)
+    resposta_local = responder_funcoes_do_painel(req.message) or responder_evolucao(req.message)
     if resposta_local is None:
         resposta_local = await asyncio.to_thread(responder_pendencias, user_id, req.message, history or supplied_context)
     if resposta_local is not None:

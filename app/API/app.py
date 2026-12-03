@@ -560,10 +560,10 @@ async def chat(data: ChatInput, request: Request):
         if music:
             return {**music, "music_action": True, "persona": persona, "language": "pt-BR",
                     "user_id": data.user_id, "model": "music"}
-    from app.architecture_diagnostics import responder_evolucao
+    from app.architecture_diagnostics import responder_evolucao, responder_funcoes_do_painel
     from app.services.pendencias import responder_pendencias
 
-    resposta_local = responder_evolucao(data.message)
+    resposta_local = responder_funcoes_do_painel(data.message) or responder_evolucao(data.message)
     if resposta_local is None:
         resposta_local = await asyncio.to_thread(responder_pendencias, data.user_id, data.message, data.history)
     if resposta_local is not None:
@@ -859,11 +859,15 @@ CONTEXTO DO ORQUESTRADOR:
         except (RuntimeError, asyncio.TimeoutError):
             result_gemini = None
     else:
+        timeout_provedor = restante
+        if provedor == 'gemini':
+            timeout_provedor = min(restante, max(12, int(os.getenv('ASHLEY_GEMINI_TOTAL_TIMEOUT_SECONDS', '35'))))
         result_gemini = await oq.nexus_v45.execute_safe_async(
             (lambda: chat_local(system=system, message=data.message, history=data.history))
             if provedor == 'ollama' else
-            (lambda: gemini.chat_com_fallback(system=system, message=data.message, history=data.history)),
-            fallback_value=None, timeout=(restante if provedor == 'ollama' else min(restante, max(12, int(os.getenv('ASHLEY_GEMINI_TOTAL_TIMEOUT_SECONDS', '35'))))),
+            (lambda: gemini.chat_com_fallback(system=system, message=data.message, history=data.history,
+                                             budget_seconds=timeout_provedor)),
+            fallback_value=None, timeout=timeout_provedor,
             service=('ollama_local_chat' if provedor == 'ollama' else 'gemini_chat'), retries=0,
         )
     if result_gemini is None and provedor == 'gemini' and os.getenv('ASHLEY_OLLAMA_FALLBACK', '1').strip().lower() in ('1','true','yes','on'):

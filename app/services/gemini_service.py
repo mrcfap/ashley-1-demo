@@ -4,6 +4,7 @@ import base64
 import asyncio
 import uuid
 from pathlib import Path
+from time import monotonic
 
 from dotenv import load_dotenv
 from fastapi import HTTPException
@@ -80,7 +81,7 @@ class GeminiService:
             )
         )
 
-    async def chat_com_fallback(self, system, message, history):
+    async def chat_com_fallback(self, system, message, history, *, budget_seconds=None):
         """Tenta cada modelo uma vez; reporta limites sem expor credenciais."""
         client = self._client()
         texto_historico = "\n".join(
@@ -90,12 +91,23 @@ class GeminiService:
         )
         entrada = f"{system}\n\nHISTÓRICO:\n{texto_historico}\n\nUSUÁRIO:\n{message}"
         timeout_modelo = max(8, min(45, int(os.getenv("ASHLEY_MODEL_TIMEOUT_SECONDS", "25"))))
+        deadline = monotonic() + budget_seconds - 0.5 if budget_seconds is not None else None
         falhas = []
-        for model in self.chat_models:
+        for index, model in enumerate(self.chat_models):
+            timeout = timeout_modelo
+            if deadline is not None:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    falhas.append("timeout")
+                    break
+                later = len(self.chat_models) - index - 1
+                # Reserve time for the next models while allowing fast failures to pass on their budget.
+                available = max(remaining / (later + 1), remaining - 7 * later)
+                timeout = min(timeout_modelo, available)
             try:
                 inter = await asyncio.wait_for(
                     asyncio.to_thread(client.interactions.create, model=model, input=entrada),
-                    timeout=timeout_modelo,
+                    timeout=timeout,
                 )
                 texto = getattr(inter, "output_text", None)
                 if texto and texto.strip():
