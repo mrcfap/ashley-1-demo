@@ -796,7 +796,24 @@ async function chat(msg,{playMusic=false}={}){
  if(dualMode)return dualChat(msg,{playMusic});
  const p=$('persona').value;
  const language=i18n.language;
- const data=await jsonFetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:msg,persona:p,user_id:USER_ID,history:histories[p],language})});
+ const job=await jsonFetch('/chat/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:msg,persona:p,user_id:USER_ID,history:histories[p],language})});
+ const path='/chat/jobs/'+encodeURIComponent(job.job_id);
+ const indicator=document.createElement('div');indicator.className='message system';
+ const status=document.createElement('span');status.textContent='Solicitação recebida. ';
+ const cancel=document.createElement('button');cancel.type='button';cancel.className='action';cancel.textContent='Cancelar acompanhamento';
+ indicator.append(status,cancel);$('messages').appendChild(indicator);scroll();
+ cancel.onclick=async()=>{cancel.disabled=true;try{await jsonFetch(path,{method:'DELETE'})}catch(e){status.textContent=e.message;cancel.disabled=false}};
+ let data;
+ try{
+  while(true){
+   const state=await jsonFetch(path);
+   status.textContent=state.stage+' ';setState(state.stage);
+   if(state.status==='completed'){data=state.result;break}
+   if(state.status==='failed')throw Error(state.error||state.stage);
+   if(state.status==='cancelled')return;
+   await new Promise(resolve=>setTimeout(resolve,1500));
+  }
+ }finally{indicator.remove()}
  if(data.youtube_url){
   addArtifact(answerOf(data),p,{youtube_url:data.youtube_url});return;
  }

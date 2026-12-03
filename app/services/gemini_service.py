@@ -91,10 +91,13 @@ class GeminiService:
             if isinstance(x, dict) and isinstance(x.get("content"), str)
         )
         entrada = f"{system}\n\nHISTÓRICO:\n{texto_historico}\n\nUSUÁRIO:\n{message}"
-        timeout_modelo = max(8, min(45, int(os.getenv("ASHLEY_MODEL_TIMEOUT_SECONDS", "25"))))
+        from app.services.chat_jobs import current_job, progress
+        long_job = current_job.get() is not None
+        timeout_modelo = max(8, min(180 if long_job else 45, int(os.getenv("ASHLEY_MODEL_TIMEOUT_SECONDS", "120" if long_job else "25"))))
         deadline = monotonic() + budget_seconds - 0.5 if budget_seconds is not None else None
         falhas = []
         for index, model in enumerate(self.chat_models):
+            progress(f"Consultando modelo {index + 1} de {len(self.chat_models)}")
             timeout = timeout_modelo
             if deadline is not None:
                 remaining = deadline - monotonic()

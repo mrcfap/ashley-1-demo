@@ -22,6 +22,7 @@ from app.security import auth as ashley_auth
 from app.core.orquestrador import OrquestradorAshley
 from app.services.gemini_service import GeminiService
 from app.services.ollama_local import chat_local, descrever_imagem_local
+from app.services.chat_jobs import ChatJobs, current_job, progress
 from app.services.chat_resilience import simple_math, capability_question, internal_update_question, chat_provider
 from app.core.capacidades import inventario, contexto_capacidades
 from app.core.identidade_evolutiva import IdentidadeEvolutiva
@@ -49,6 +50,8 @@ for pasta in (DATA, UPLOADS, GENERATED):
 
 load_dotenv(ROOT / ".env")
 CHAT_TIMEOUT_SECONDS = max(15, int(os.getenv("ASHLEY_CHAT_TIMEOUT_SECONDS", "75")))
+CHAT_JOB_TIMEOUT = max(90, min(900, int(os.getenv("ASHLEY_CHAT_JOB_TIMEOUT_SECONDS", "600"))))
+chat_jobs = ChatJobs()
 MEMORY_TIMEOUT_SECONDS = max(3, int(os.getenv("ASHLEY_MEMORY_TIMEOUT_SECONDS", "12")))
 
 identidade_evolutiva = IdentidadeEvolutiva(DATA / "identidade_evolutiva.sqlite3")
@@ -228,7 +231,7 @@ async def auth_guard(request: Request, call_next):
             return JSONResponse({'detail':'Acesso comercial restrito a maiores de 18 anos.'},status_code=403)
         if path not in {'/auth/me','/auth/logout','/auth/profile','/auth/guardian/children','/auth/guardian/decision'} and not account['access_ready']:
             return JSONResponse({'detail':'Cadastro incompleto ou autorização do responsável pendente.'},status_code=403)
-        if account['age_group']!='adult' and path not in {'/auth/me','/auth/logout','/auth/profile','/chat','/tts','/conexao/preferencias','/conexao/limpar'}:
+        if account['age_group']!='adult' and not path.startswith('/chat/jobs/') and path not in {'/auth/me','/auth/logout','/auth/profile','/chat','/chat/jobs','/tts','/conexao/preferencias','/conexao/limpar'}:
             return JSONResponse({'detail':'Para menores, esta função aguarda filtros de segurança específicos. Chat e voz estão disponíveis após autorização.'},status_code=403)
         # Em modo comercial, protege identificadores também em URL e query string.
         if os.getenv('ASHLEY_COMMERCIAL_MODE', '0') == '1':
@@ -548,8 +551,31 @@ def limpar_acompanhamento_conexao(data: ConexaoExcluir, request: Request):
     return orquestrador(uid).motor_conexao.limpar(uid)
 
 
+@app.post("/chat/jobs", status_code=202)
+async def submit_chat_job(data: ChatInput, request: Request):
+    from types import SimpleNamespace
+    account = dict(request.state.account)
+    if data.user_id != account["user_id"]:
+        raise HTTPException(403, "Usuário não corresponde à sessão.")
+    snapshot = SimpleNamespace(state=SimpleNamespace(account=account))
+    key = chat_jobs.start(data.user_id, lambda: chat(data, snapshot), timeout=CHAT_JOB_TIMEOUT)
+    return {"job_id": key, "status": "queued"}
+
+
+@app.get("/chat/jobs/{job_id}")
+async def chat_job_status(job_id: str, request: Request):
+    return chat_jobs.get(job_id, request.state.account["user_id"])
+
+
+@app.delete("/chat/jobs/{job_id}")
+async def cancel_chat_job(job_id: str, request: Request):
+    return chat_jobs.cancel(job_id, request.state.account["user_id"])
+
+
 @app.post("/chat")
 async def chat(data: ChatInput, request: Request):
+    limite_chat = CHAT_JOB_TIMEOUT if current_job.get() is not None else CHAT_TIMEOUT_SECONDS
+    progress("Verificando solicitação e recursos locais")
     idioma = idioma_conversa(data.language, data.message)
     from app.nextgen.engines import SentinelV83
     if SentinelV83().precheck_request(data.message)['blocked']:
@@ -659,12 +685,13 @@ async def chat(data: ChatInput, request: Request):
             return {**resultado_pesquisa, "persona": persona, "language": "pt-BR",
                     "user_id": data.user_id, "model": "pesquisa-web"}
     reconhecimento_visual_recente = estado_visual_sessao.obter(data.user_id)
+    progress("Preparando contexto e memória")
     inicio_chat = time.monotonic()
     logger_chat.warning("CHAT inicio user_id=%s", data.user_id)
     try:
         preparacao = await asyncio.wait_for(
             oq.preparar_contexto(data.message),
-            timeout=CHAT_TIMEOUT_SECONDS,
+            timeout=min(limite_chat, CHAT_TIMEOUT_SECONDS),
         )
     except asyncio.TimeoutError:
         logger_chat.error("CHAT timeout etapa=preparar_contexto user_id=%s", data.user_id)
@@ -848,11 +875,12 @@ CONTEXTO DO ORQUESTRADOR:
     elif data.message:
         system += "\nNo modo automático, use o idioma do pedido ou da mensagem atual."
 
-    restante = CHAT_TIMEOUT_SECONDS - (time.monotonic() - inicio_chat)
+    restante = limite_chat - (time.monotonic() - inicio_chat)
     if restante <= 1:
         raise HTTPException(status_code=504, detail="Tempo esgotado antes da chamada ao modelo.")
     # V45 NEXUS: timeout e isolamento de falhas na chamada externa.
     # A chamada é executada uma vez; repetir pedidos ao modelo poderia gerar custos duplicados.
+    progress("Consultando modelo de inteligência artificial")
     provedor = chat_provider(gemini.configured)
     logger_chat.warning("CHAT chamada provedor=%s restante=%.1fs", provedor, restante)
     if provedor not in ('ollama', 'gemini'):
@@ -879,7 +907,7 @@ CONTEXTO DO ORQUESTRADOR:
     else:
         timeout_provedor = restante
         if provedor == 'gemini':
-            timeout_provedor = min(restante, max(12, int(os.getenv('ASHLEY_GEMINI_TOTAL_TIMEOUT_SECONDS', '50'))))
+            timeout_provedor = min(restante, max(12, int(os.getenv('ASHLEY_GEMINI_TOTAL_TIMEOUT_SECONDS', '240' if current_job.get() is not None else '50'))))
         result_gemini = await oq.nexus_v45.execute_safe_async(
             (lambda: chat_local(system=system, message=data.message, history=data.history))
             if provedor == 'ollama' else
@@ -891,8 +919,9 @@ CONTEXTO DO ORQUESTRADOR:
     if result_gemini is None and provedor == 'gemini' and os.getenv('ASHLEY_OLLAMA_FALLBACK', '0' if os.getenv('RENDER', '').lower() == 'true' else '1').strip().lower() in ('1','true','yes','on'):
         # Fallback somente para chat de texto; preserva persona, contexto e politicas.
         # Não repete ações externas. Usa apenas o tempo restante da requisição.
-        tempo_fallback = CHAT_TIMEOUT_SECONDS - (time.monotonic() - inicio_chat)
+        tempo_fallback = limite_chat - (time.monotonic() - inicio_chat)
         if tempo_fallback >= 3:
+            progress('Consultando provedor alternativo')
             logger_chat.warning('CHAT Gemini indisponivel; tentando Ollama local user_id=%s', data.user_id)
             result_gemini = await oq.nexus_v45.execute_safe_async(
                 lambda: chat_local(system=system, message=data.message, history=data.history),
@@ -901,6 +930,7 @@ CONTEXTO DO ORQUESTRADOR:
             )
             if result_gemini is not None:
                 provedor = 'ollama'
+    progress("Validando resposta")
     answer, model = result_gemini or ("", "")
     answer = limpar_resposta_modelo(answer)
     if not answer or not resposta_no_idioma(answer, idioma):
