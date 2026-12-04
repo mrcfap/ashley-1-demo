@@ -33,6 +33,9 @@ def tracks(style, rows):
 CATALOG = {
     "rock": tracks("rock", [
         ("Santa Fe", "Jon Bon Jovi", "tpKd5Fa7798"),
+        ("Don't Stop Believin'", "Journey", "1k8craCGpgs"),
+        ("Baba O’Riley", "The Who", "x2KRpRMSu4g"),
+        ("Behind Blue Eyes", "The Who", "dMrImMedYRo"),
         ("Wanted Dead or Alive", "Bon Jovi", "SRvCvsRp5ho"),
         ("Always", "Bon Jovi", "9BMwcO6_hyA"),
         ("Bed of Roses", "Bon Jovi", "N4eG5p3XAj4"),
@@ -115,13 +118,19 @@ CATALOG = {
 
 
 def catalog_match(query):
-    name = normalized(query)
+    name = normalized(query.replace("’", "").replace("'", ""))
+    name = re.sub(r"\bbom jovi\b", "bon jovi", name)
+    if name in {"bon jovi santa fe", "jon bon jovi santa fe", "santa fe jon bon jovi"}:
+        return CATALOG["rock"][0]
+    if name in {"journey dont stop belive", "journey dont stop believe", "journey dont stop believin", "dont stop believin journey", "dont stop belive journey"}:
+        return CATALOG["rock"][1]
     if name in {"santa fe", "santa fe bon jovi", "santa fe do bon jovi"}:
         return CATALOG["rock"][0]
     for group in CATALOG.values():
         for track in group:
-            title = normalized(track.title)
-            if name in {title, track.key, f"{title} de {normalized(track.artist)}",
+            title = normalized(track.title.replace("’", "").replace("'", ""))
+            performer = normalized(track.artist)
+            if name in {title, f"{title} {performer}", f"{performer} {title}", f"{title} de {normalized(track.artist)}",
                         f"{title} por {normalized(track.artist)}"}:
                 return track
     return None

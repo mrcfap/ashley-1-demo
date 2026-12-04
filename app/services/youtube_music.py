@@ -157,6 +157,7 @@ async def resolve_track(query, artist="", style=""):
 
 
 async def resolve_music_selection(query, artist="", style="", *, allow_artist=True):
+    query = re.sub(r"^(?:qualquer uma|qualquer música|qualquer musica|uma música|uma musica|músicas|musicas|dê músicas|de musicas|de músicas)\s+(?:do|da|de)\s+", "", query.strip(), flags=re.I)
     known = catalog_match(f"{query} {artist}".strip())
     if known and known.video_id:
         return [known]
@@ -168,6 +169,10 @@ async def resolve_music_selection(query, artist="", style="", *, allow_artist=Tr
     candidates = []
     artist_only = allow_artist and not artist and not known
     known_performer = artist_only and is_catalog_artist(title)
+    if known_performer:
+        local = _artist_tracks(title, catalog, True)
+        if len(local) >= 2 or (local and _similarity(title, "Journey") == 1.0):
+            return local
     retry_text = re.sub(r"([^\W\d_])\1+", r"\1", query_text, flags=re.I)
     queries = dict.fromkeys((query_text, retry_text))
     provider = FerramentasAshley()

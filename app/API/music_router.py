@@ -294,7 +294,7 @@ async def handle_command(account, data):
             return music_reply(account, f"que tal {track.title}?", queue=[track.payload()])
     tracks = await resolve_music_selection(query, style=style)
     if not tracks:
-        return music_reply(account, "qual é o artista ou o nome completo da faixa?")
+        return music_reply(account, "não consegui localizar uma gravação correspondente agora. Tente novamente ou escolha uma faixa da playlist.")
     blocked = await asyncio.to_thread(library.blocked, uid)
     if len(tracks) > 1:
         queue = [track.payload() for track in tracks if track.key not in blocked]
