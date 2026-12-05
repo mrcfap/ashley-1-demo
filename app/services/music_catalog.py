@@ -48,6 +48,7 @@ CATALOG = {
         ("Wish You Were Here", "Pink Floyd", ""),
         ("Love of My Life", "Queen", ""),
         ("Free Bird", "Lynyrd Skynyrd", "0LwcvjNJTuM"),
+        ("A Ilha da Fantasia", "Raul Seixas", "WG7RltfYy58"),
         ("Sweet Home Alabama", "Lynyrd Skynyrd", "-35W_FWCT9Q"),
     ]),
     "rock animado": tracks("rock animado", [
