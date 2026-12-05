@@ -1,6 +1,7 @@
 """Resolve requested songs to specific YouTube videos."""
 import asyncio
 import html
+import json
 import logging
 import os
 import re
@@ -90,7 +91,9 @@ def _candidate_tracks(results, query, style):
 
 
 def _score(title, artist, track):
-    title_score = _similarity(title, track.title)
+    def without_article(value):
+        return re.sub(r"^(?:a|o|as|os|the) ", "", " ".join(_words(value)))
+    title_score = max(_similarity(title, track.title), _similarity(without_article(title), without_article(track.title)))
     if artist:
         artist_score = _similarity(artist, track.artist)
         if artist_score < 0.80 or title_score < 0.76:
@@ -106,7 +109,7 @@ def _score(title, artist, track):
     return max(
         title_score,
         _score(" ".join(words[artist_length:]), " ".join(words[:artist_length]), track),
-        _score(" ".join(words[:-artist_length]), " ".join(words[-artist_length:]), track),
+        _score(re.sub(r" (?:do|da|de|por)$", "", " ".join(words[:-artist_length])), " ".join(words[-artist_length:]), track),
     )
 
 
@@ -147,7 +150,7 @@ def parse_music_request(message):
 
 
 def _split_track(query):
-    for pattern in (r"\s+[-–—]\s+", r"\s+(?:do|da|por)\s+"):
+    for pattern in (r"\s+[-–—]\s+",):
         parts = re.split(pattern, query, maxsplit=1, flags=re.I)
         if len(parts) == 2 and all(part.strip() for part in parts):
             return tuple(part.strip() for part in parts)
@@ -207,6 +210,43 @@ async def _video_search_results(query):
     ]
 
 
+def _youtube_page_rows(document):
+    """Extract bounded video candidates from public search page metadata."""
+    marker = re.search(r'(?:var\s+)?ytInitialData\s*=\s*', document)
+    if not marker:
+        return []
+    data, _ = json.JSONDecoder().raw_decode(document[marker.end():])
+    rows, seen, pending = [], set(), [data]
+    def text_value(value):
+        return value.get("simpleText") or "".join(run.get("text", "") for run in value.get("runs", []))
+    while pending and len(rows) < 20:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(reversed(node))
+        elif isinstance(node, dict):
+            video = node.get("videoRenderer")
+            if isinstance(video, dict):
+                vid = video.get("videoId", "")
+                if _VIDEO_ID.fullmatch(vid) and vid not in seen and video.get("lengthText"):
+                    seen.add(vid)
+                    rows.append({"titulo": text_value(video.get("title", {})),
+                                 "artist": text_value(video.get("ownerText", {})),
+                                 "url": "https://www.youtube.com/watch?v=" + vid})
+            else:
+                pending.extend(reversed(list(node.values())))
+    return rows
+
+
+async def _youtube_page_results(query):
+    # Public page only; no cookies, private endpoints or downloading audio.
+    async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
+        response = await client.get("https://www.youtube.com/results",
+                                    params={"search_query": query, "hl": "pt", "gl": "BR"},
+                                    headers={"Accept-Language": "pt-BR,pt;q=0.9"})
+        response.raise_for_status()
+        return _youtube_page_rows(response.text)
+
+
 async def _web_search_results(provider, query):
     result = await provider.pesquisar_web(query, limite=8)
     if not result.sucesso:
@@ -242,6 +282,13 @@ async def resolve_music_selection(query, artist="", style="", *, allow_artist=Tr
     query_text = f"{title} {artist}".strip()
     catalog = [(track, 2) for group in CATALOG.values() for track in group if track.video_id]
     candidates = []
+    if not known:
+        ranked = [(t, pref) for t, pref in catalog if _score(title, artist, t) >= 0.94]
+        local_match, ambiguous = _best_match(title, artist, ranked)
+        if local_match and not ambiguous and len(_words(title)) >= 3 and not (
+            not artist and _similarity(title, local_match.artist) == 1.0
+        ):
+            return [local_match]
     artist_only = allow_artist and not artist and not known
     known_performer = artist_only and is_catalog_artist(title)
     if known_performer:
@@ -265,6 +312,7 @@ async def resolve_music_selection(query, artist="", style="", *, allow_artist=Tr
         ("video", f"{query_text} official audio", _video_search_results, 5),
         ("web_alternate", f"{query_text} official audio youtube",
          lambda q: _web_search_results(provider, q), 4),
+        ("youtube_public", f"{query_text} official audio", _youtube_page_results, 7),
     ])
     for name, lookup, operation, timeout in attempts:
         rows = await _attempt_search(name, lookup, operation, timeout)
