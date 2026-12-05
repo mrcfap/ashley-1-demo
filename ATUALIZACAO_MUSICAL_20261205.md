@@ -1,0 +1,7 @@
+# Correção musical – busca com contingência
+- Catálogo: Free Bird (0LwcvjNJTuM) e Sweet Home Alabama (-35W_FWCT9Q), do canal oficial Lynyrd Skynyrd. Referências: https://www.youtube.com/watch?v=0LwcvjNJTuM e https://www.youtube.com/watch?v=-35W_FWCT9Q.
+- Busca dinâmica: API oficial do YouTube Data v3 quando YOUTUBE_API_KEY estiver configurada no servidor; pesquisa web DDGS, pesquisa específica de vídeos e nova consulta sem restrição de domínio como contingências. Cada tentativa tem seu próprio timeout; erros são registrados sem chaves ou detalhes sensíveis.
+- A busca reconhece links YouTube válidos de watch, embed, music.youtube.com e youtu.be; usa metadados do canal quando disponíveis. Faixas alternativas indesejadas continuam filtradas.
+- Comandos com títulos conhecidos, artista e combinações retornam o ID para o player integrado. Player, SQLite/PostgreSQL, memória musical e playlists não foram substituídos.
+- Validação local: 9 testes preexistentes de resolução musical e 7 novos testes aprovados (incluindo rotas musicais com SQLite temporário, fila, playlists, histórico, sugestões e bloqueio por pulos). Sintaxe Python e JavaScript verificada.
+- Limites: fontes externas foram simuladas; os vídeos foram identificados em fontes oficiais, mas reprodução no iframe em produção ainda precisa de homologação. A suíte completa não executou neste ambiente (pytest e outras dependências indisponíveis). A API oficial requer uma chave configurada no Render; não há chave incluída nesta alteração.
