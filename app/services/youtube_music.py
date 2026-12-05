@@ -103,14 +103,15 @@ def _score(title, artist, track):
         return title_score
     # A request can put the performer before or after the song title.
     words = _words(title)
+    # A voice transcript can split or join the artist's name.
     artist_length = len(_words(track.artist))
-    if len(words) <= artist_length:
-        return title_score
-    return max(
-        title_score,
-        _score(" ".join(words[artist_length:]), " ".join(words[:artist_length]), track),
-        _score(re.sub(r" (?:do|da|de|por)$", "", " ".join(words[:-artist_length])), " ".join(words[-artist_length:]), track),
-    )
+    scores = [title_score]
+    for split in range(max(1, artist_length - 1), min(len(words), artist_length + 2)):
+        scores.extend((
+            _score(" ".join(words[split:]), " ".join(words[:split]), track),
+            _score(re.sub(r" (?:do|da|de|por)$", "", " ".join(words[:-split])), " ".join(words[-split:]), track),
+        ))
+    return max(scores)
 
 
 def _best_match(title, artist, candidates):
@@ -157,8 +158,16 @@ def _split_track(query):
     return query, ""
 
 
+def canonical_artist(name):
+    artists = {track.artist for group in CATALOG.values() for track in group}
+    ranked = sorted(((_similarity(name, a), a) for a in artists), reverse=True)
+    if ranked and ranked[0][0] >= 0.88 and (len(ranked) == 1 or ranked[0][0] - ranked[1][0] >= 0.07):
+        return ranked[0][1]
+    return ""
+
+
 def is_catalog_artist(name):
-    return any(_similarity(name, track.artist) == 1.0 for group in CATALOG.values() for track in group)
+    return bool(canonical_artist(name))
 
 
 def _artist_tracks(name, candidates, known_performer):
@@ -167,7 +176,7 @@ def _artist_tracks(name, candidates, known_performer):
     for track, orientation in candidates:
         if not orientation and not known_performer:
             continue
-        if _similarity(name, track.artist) != 1.0 or _similarity(name, track.title) == 1.0:
+        if _similarity(name, track.artist) < 0.88 or _similarity(name, track.title) == 1.0:
             continue
         title = "".join(_words(track.title))
         if title not in by_title and all(track.video_id != picked.video_id for picked in by_title.values()):
@@ -266,12 +275,34 @@ async def _attempt_search(name, lookup, operation, timeout):
         return []
 
 
+async def _semantic_music_query(query):
+    """Use the configured model only to reformulate a query, never to invent video IDs."""
+    if not os.getenv("GEMINI_API_KEY", "").strip():
+        return ""
+    try:
+        from google import genai
+        client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+        try:
+            async with asyncio.timeout(7):
+                response = await client.aio.models.generate_content(
+                    model="gemini-2.5-flash",
+                    contents="Correct this music search's spelling and phonetic transcription. Return only the likely artist and song name, or only artist if no song requested. Never answer with URL or video ID. If uncertain return the original. Query: " + json.dumps(query, ensure_ascii=False))
+            corrected = (response.text or "").strip()
+            if 0 < len(corrected) <= 160 and "\n" not in corrected and "http" not in corrected.lower():
+                return corrected
+        finally:
+            await client.aio.aclose()
+    except Exception as exc:
+        logger.warning("music_search provider=semantic status=failed error=%s", type(exc).__name__)
+    return ""
+
+
 async def resolve_track(query, artist="", style=""):
     tracks = await resolve_music_selection(query, artist, style, allow_artist=False)
     return tracks[0] if tracks else None
 
 
-async def resolve_music_selection(query, artist="", style="", *, allow_artist=True):
+async def resolve_music_selection(query, artist="", style="", *, allow_artist=True, semantic_retry=True):
     query = re.sub(r"^(?:qualquer uma|qualquer música|qualquer musica|uma música|uma musica|músicas|musicas|dê músicas|de musicas|de músicas)\s+(?:do|da|de)\s+", "", query.strip(), flags=re.I)
     known = catalog_match(f"{query} {artist}".strip())
     if known and known.video_id:
@@ -279,6 +310,9 @@ async def resolve_music_selection(query, artist="", style="", *, allow_artist=Tr
     title, artist = (query, artist) if artist else _split_track(query)
     if known:
         title, artist, style = known.title, known.artist, known.style
+    original_title = title
+    if allow_artist and not artist and not known:
+        title = canonical_artist(title) or title
     query_text = f"{title} {artist}".strip()
     catalog = [(track, 2) for group in CATALOG.values() for track in group if track.video_id]
     candidates = []
@@ -293,7 +327,8 @@ async def resolve_music_selection(query, artist="", style="", *, allow_artist=Tr
     known_performer = artist_only and is_catalog_artist(title)
     if known_performer:
         local = _artist_tracks(title, catalog, True)
-        if len(local) >= 2 or (local and _similarity(title, "Journey") == 1.0):
+        complete = all(t.video_id for group in CATALOG.values() for t in group if _similarity(t.artist, title) == 1.0)
+        if (len(local) >= 2 and (complete or _similarity(original_title, title) < 1.0)) or (local and _similarity(title, "Journey") == 1.0):
             return local
     retry_text = re.sub(r"([^\W\d_])\1+", r"\1", query_text, flags=re.I)
     provider = FerramentasAshley()
@@ -318,7 +353,7 @@ async def resolve_music_selection(query, artist="", style="", *, allow_artist=Tr
         rows = await _attempt_search(name, lookup, operation, timeout)
         candidates.extend(_candidate_tracks(rows, query_text, style))
         if artist_only:
-            picks = _artist_tracks(title, candidates + catalog, known_performer)
+            picks = _artist_tracks(title, candidates, known_performer)
             if len(picks) >= 2:
                 return picks
             if known_performer:
@@ -330,11 +365,15 @@ async def resolve_music_selection(query, artist="", style="", *, allow_artist=Tr
             return []
     if artist_only:
         picks = _artist_tracks(title, candidates + catalog, known_performer)
-        if known_performer or len(picks) >= 2:
+        if picks and (known_performer or len(picks) >= 2):
             return picks
-    match, _ = _best_match(title, artist, candidates + catalog)
+    match, ambiguous = _best_match(title, artist, candidates + catalog)
     if match and not (artist_only and _similarity(title, match.artist) == 1.0):
         return [match]
+    if semantic_retry and not ambiguous:
+        corrected = await _semantic_music_query(query_text)
+        if corrected and normalized(corrected) != normalized(query_text):
+            return await resolve_music_selection(corrected, style=style, allow_artist=allow_artist, semantic_retry=False)
     return []
 
 
