@@ -92,6 +92,56 @@ def select_tracks(uid, style, anchor=None, blocked=None):
     return list(unique.values())[:10]
 
 
+def personalized_request(query):
+    """Recognize a delegated music choice, rather than a song title."""
+    words = normalized(query)
+    return bool(re.fullmatch(
+        r"(?:algo|alguma musica|uma musica|uma faixa|musicas|qualquer musica|qualquer coisa)"
+        r"(?: (?:que eu goste|que eu gosto|do meu gosto|que combine comigo|para mim|pra mim|da minha preferencia|a sua escolha|que voce escolher))?"
+        r"(?: (?:agora|hoje|por favor))?|(?:me surpreenda|surpreenda me|escolha por mim|escolhe por mim|minhas favoritas|uma das minhas favoritas)",
+        words))
+
+
+def personalized_selection(uid, timezone, current=None):
+    """Rank playable tracks using only the signed-in listener's preferences."""
+    blocked = library.blocked(uid)
+    period = library.period(library.clock(timezone))
+    history = library.history(uid, limit=100)
+    local = library.history(uid, at_period=period, limit=100)
+    liked = library.history(uid, liked=True, limit=100)
+    saved = [track for _, _, tracks in library.playlists(uid).values() for track in tracks]
+    saved_keys = {t.key for t in saved}
+    likes = {t.key for t, _ in liked}
+    counts = {t.key: n for t, n in history}
+    period_counts = {t.key: n for t, n in local}
+    artist_weights, style_weights = {}, {}
+    seeds = [t for t, _ in history] + [t for t, _ in liked] + saved
+    for t in {t.key: t for t in seeds}.values():
+        if t.key in blocked:
+            continue
+        weight = min(counts.get(t.key, 0), 8) + 2 * min(period_counts.get(t.key, 0), 8) + 8 * (t.key in likes) + 5 * (t.key in saved_keys)
+        if t.artist:
+            key = normalized(t.artist)
+            artist_weights[key] = max(artist_weights.get(key, 0), weight)
+        if t.style in CATALOG:
+            style_weights[t.style] = style_weights.get(t.style, 0) + weight
+    default = {"manhã": "rock animado", "tarde": "rock", "noite": "acústico"}[period]
+    catalog = [t for group in CATALOG.values() for t in group]
+    choices = {}
+    for t in catalog + seeds:
+        if t.video_id and t.key not in blocked:
+            choices[t.key] = t
+    def score(t):
+        return (12 * (t.key in likes) + 7 * (t.key in saved_keys)
+                + 2 * min(counts.get(t.key, 0), 8) + 3 * min(period_counts.get(t.key, 0), 8)
+                + artist_weights.get(normalized(t.artist), 0)
+                + min(style_weights.get(t.style, 0), 12) + (t.style == default))
+    ranked = sorted(choices.values(), key=score, reverse=True)
+    if current and len(ranked) > 1:
+        ranked = [t for t in ranked if t.key != current.key]
+    return ranked[:5], bool(artist_weights or style_weights or likes or saved_keys)
+
+
 def playlist_payload(name, style, tracks):
     cover = next((track.video_id for track in tracks if track.video_id), "")
     return {"name": name, "style": style, "cover": cover,
@@ -277,6 +327,15 @@ async def handle_command(account, data):
             return await asyncio.to_thread(save_for_account, account, target["name"], current)
         return music_reply(account, "qual playlist você prefere?", choose_playlist=True)
     parsed = parse_music_request(raw)
+    delegated = personalized_request(parsed[1] if parsed else raw)
+    if delegated and (parsed or data.forced_music or words in {"me surpreenda", "escolha por mim", "escolhe por mim"}):
+        picks, has_preferences = await asyncio.to_thread(personalized_selection, uid, data.timezone, current)
+        if not picks:
+            return music_reply(account, "não tenho uma faixa disponível agora. Quer escolher outro estilo?")
+        track = picks[0]
+        reason = "escolhi pelo seu histórico e preferências" if has_preferences else "escolhi uma faixa para este horário; vou aprender com suas escolhas"
+        return music_reply(account, f"{reason}. Vamos de {track.title}, de {track.artist}!",
+                           queue=[t.payload() for t in picks])
     if not parsed and not data.forced_music and not is_catalog_artist(raw) and not catalog_match(raw):
         return {}
     if parsed and parsed[0].startswith(("procure", "pesquise")):
