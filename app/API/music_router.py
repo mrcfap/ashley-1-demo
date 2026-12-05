@@ -277,7 +277,7 @@ async def handle_command(account, data):
             return await asyncio.to_thread(save_for_account, account, target["name"], current)
         return music_reply(account, "qual playlist você prefere?", choose_playlist=True)
     parsed = parse_music_request(raw)
-    if not parsed and not data.forced_music and not is_catalog_artist(raw):
+    if not parsed and not data.forced_music and not is_catalog_artist(raw) and not catalog_match(raw):
         return {}
     if parsed and parsed[0].startswith(("procure", "pesquise")):
         return await music_request(raw)
@@ -294,7 +294,7 @@ async def handle_command(account, data):
             return music_reply(account, f"que tal {track.title}?", queue=[track.payload()])
     tracks = await resolve_music_selection(query, style=style)
     if not tracks:
-        return music_reply(account, "não consegui localizar uma gravação correspondente agora. Tente novamente ou escolha uma faixa da playlist.")
+        return music_reply(account, "não encontrei uma gravação correspondente nas fontes disponíveis. Tente informar artista e música, ou escolha uma faixa da playlist.")
     blocked = await asyncio.to_thread(library.blocked, uid)
     if len(tracks) > 1:
         queue = [track.payload() for track in tracks if track.key not in blocked]
