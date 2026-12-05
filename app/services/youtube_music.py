@@ -1,11 +1,17 @@
 """Resolve requested songs to specific YouTube videos."""
 import asyncio
+import html
+import logging
+import os
 import re
 from difflib import SequenceMatcher
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from app.services.music_catalog import CATALOG, Track, catalog_match, normalized
-from app.tools.ferramentas import FerramentasAshley
+from app.tools.ferramentas import DDGS, FerramentasAshley
+import httpx
+
+logger = logging.getLogger(__name__)
 
 _PATTERN = re.compile(
     r'^(?:(?:ashley|ashen)[, ]+)?(?:por favor[, ]+)?'
@@ -35,13 +41,21 @@ def _similarity(left, right):
 def _video_id(url):
     try:
         parts = urlsplit(url)
-    except ValueError:
+    except (ValueError, TypeError):
         return None
-    if parts.scheme != 'https' or parts.netloc not in {'www.youtube.com', 'youtube.com', 'm.youtube.com'}:
+    if parts.scheme != 'https':
         return None
-    if parts.path != '/watch':
+    if parts.netloc in {'www.youtube.com', 'youtube.com', 'm.youtube.com', 'music.youtube.com'}:
+        if parts.path == '/watch':
+            video = parse_qs(parts.query).get('v', [''])[0]
+        elif parts.path.startswith('/embed/'):
+            video = parts.path.removeprefix('/embed/')
+        else:
+            return None
+    elif parts.netloc == 'youtu.be':
+        video = parts.path.removeprefix('/')
+    else:
         return None
-    video = parse_qs(parts.query).get('v', [''])[0]
     return video if _VIDEO_ID.fullmatch(video) else None
 
 
@@ -49,23 +63,30 @@ def _candidate_tracks(results, query, style):
     requested_alternates = set(_words(query)) & _ALTERNATE
     for result in results:
         video = _video_id(result.get("url", ""))
-        raw = result.get("titulo", "")
+        raw = html.unescape(result.get("titulo") or "")
         if not video or (set(_words(raw)) & _ALTERNATE) - requested_alternates:
             continue
         clean = re.sub(r"\s+[-–—|]\s+YouTube\s*$", "", raw, flags=re.I)
         clean = re.sub(
             r"\s*[\[(](?:(?:official|oficial)\s+(?:music\s+)?(?:audio|video)|"
             r"(?:audio|video)\s+oficial|lyrics|visualizer|hd|remastered[^\])]*|"
-            r"official\s+lyric\s+video|audio|topic)[\])]\s*$",
+            r"official\s+lyric\s+video|audio|video|topic)[\])]\s*$",
             "", clean, flags=re.I,
         ).strip()
         sides = re.split(r"\s+[-–—|]\s+", clean, maxsplit=1)
         if len(sides) == 2:
             left, right = (side.strip() for side in sides)
-            yield Track(right[:160], left[:160], style, video), 1
-            yield Track(left[:160], right[:160], style, video), 0
+            channel = re.sub(r"\s*-\s*Topic$", "", html.unescape(result.get("artist") or ""), flags=re.I).strip()
+            reverse_preferred = bool(channel and _similarity(channel, right) == 1.0)
+            yield Track(right[:160], left[:160], style, video), int(not reverse_preferred)
+            yield Track(left[:160], right[:160], style, video), int(reverse_preferred)
         elif clean:
-            yield Track(clean[:160], "", style, video), 0
+            channel = html.unescape(result.get("artist") or "").strip()
+            channel = re.sub(r"\s*-\s*Topic$", "", channel, flags=re.I).strip()
+            if channel and channel.casefold() != "youtube":
+                yield Track(clean[:160], channel[:160], style, video), 1
+            else:
+                yield Track(clean[:160], "", style, video), 0
 
 
 def _score(title, artist, track):
@@ -151,6 +172,60 @@ def _artist_tracks(name, candidates, known_performer):
     return list(by_title.values())[:5]
 
 
+async def _youtube_api_results(query):
+    """Official search, restricted to music videos that allow embedding."""
+    key = os.getenv("YOUTUBE_API_KEY", "").strip()
+    if not key:
+        return []
+    async with httpx.AsyncClient(timeout=4.0) as client:
+        response = await client.get("https://www.googleapis.com/youtube/v3/search", params={
+            "key": key, "part": "snippet", "type": "video", "q": query,
+            "videoCategoryId": "10", "videoEmbeddable": "true",
+            "videoSyndicated": "true", "maxResults": 10,
+            "regionCode": os.getenv("YOUTUBE_REGION_CODE", "BR"),
+        })
+        response.raise_for_status()
+        return [
+            {"titulo": item["snippet"]["title"],
+             "url": "https://www.youtube.com/watch?v=" + item["id"]["videoId"],
+             "artist": item["snippet"].get("channelTitle", "")}
+            for item in response.json().get("items", [])
+            if item.get("id", {}).get("videoId") and item.get("snippet", {}).get("title")
+        ]
+
+
+async def _video_search_results(query):
+    """Independent video index, used without a paid API or when it fails."""
+    if DDGS is None:
+        return []
+    rows = await asyncio.to_thread(lambda: DDGS(timeout=4).videos(
+        query, max_results=10, safesearch="moderate"))
+    return [
+        {"titulo": row.get("title", ""), "url": row.get("content") or row.get("embed_url", ""),
+         "artist": row.get("uploader", "")}
+        for row in rows
+    ]
+
+
+async def _web_search_results(provider, query):
+    result = await provider.pesquisar_web(query, limite=8)
+    if not result.sucesso:
+        logger.info("music_search provider=web status=no_results")
+    return result.dados if result.sucesso else []
+
+
+async def _attempt_search(name, lookup, operation, timeout):
+    try:
+        async with asyncio.timeout(timeout):
+            rows = await operation(lookup)
+        logger.info("music_search provider=%s status=ok count=%d", name, len(rows))
+        return rows
+    except Exception as exc:
+        # Exception messages may include URLs/credentials: log only the class.
+        logger.warning("music_search provider=%s status=failed error=%s", name, type(exc).__name__)
+        return []
+
+
 async def resolve_track(query, artist="", style=""):
     tracks = await resolve_music_selection(query, artist, style, allow_artist=False)
     return tracks[0] if tracks else None
@@ -174,29 +249,37 @@ async def resolve_music_selection(query, artist="", style="", *, allow_artist=Tr
         if len(local) >= 2 or (local and _similarity(title, "Journey") == 1.0):
             return local
     retry_text = re.sub(r"([^\W\d_])\1+", r"\1", query_text, flags=re.I)
-    queries = dict.fromkeys((query_text, retry_text))
     provider = FerramentasAshley()
-    try:
-        async with asyncio.timeout(5):
-            for lookup in queries:
-                terms = f"{lookup} maiores sucessos official music video" if known_performer else f"{lookup} música"
-                result = await provider.pesquisar_web(f"{terms} site:youtube.com/watch", limite=8)
-                if result.sucesso:
-                    candidates.extend(_candidate_tracks(result.dados, query_text, style))
-
-                if artist_only:
-                    picks = _artist_tracks(title, candidates + catalog, known_performer)
-                    if len(picks) >= 2:
-                        return picks
-                    if known_performer:
-                        continue
-                match, ambiguous = _best_match(title, artist, candidates + catalog)
-                if match and not (artist_only and _similarity(title, match.artist) == 1.0):
-                    return [match]
-                if ambiguous:
-                    return []
-    except TimeoutError:
-        pass
+    terms = f"{query_text} maiores sucessos official music video" if known_performer else f"{query_text} música"
+    # Each source has its own timeout, so a stalled provider cannot consume
+    # the entire search budget. Do not launch further requests after a match.
+    attempts = []
+    if os.getenv("YOUTUBE_API_KEY", "").strip():
+        attempts.append(("youtube_api", query_text, _youtube_api_results, 5))
+    attempts.append(("web", f"{terms} site:youtube.com/watch",
+                     lambda q: _web_search_results(provider, q), 5))
+    if retry_text != query_text:
+        attempts.append(("web_retry", f"{retry_text} música site:youtube.com/watch",
+                         lambda q: _web_search_results(provider, q), 4))
+    attempts.extend([
+        ("video", f"{query_text} official audio", _video_search_results, 5),
+        ("web_alternate", f"{query_text} official audio youtube",
+         lambda q: _web_search_results(provider, q), 4),
+    ])
+    for name, lookup, operation, timeout in attempts:
+        rows = await _attempt_search(name, lookup, operation, timeout)
+        candidates.extend(_candidate_tracks(rows, query_text, style))
+        if artist_only:
+            picks = _artist_tracks(title, candidates + catalog, known_performer)
+            if len(picks) >= 2:
+                return picks
+            if known_performer:
+                continue
+        match, ambiguous = _best_match(title, artist, candidates + catalog)
+        if match and not (artist_only and _similarity(title, match.artist) == 1.0):
+            return [match]
+        if ambiguous:
+            return []
     if artist_only:
         picks = _artist_tracks(title, candidates + catalog, known_performer)
         if known_performer or len(picks) >= 2:
@@ -209,7 +292,7 @@ async def resolve_music_selection(query, artist="", style="", *, allow_artist=Tr
 
 async def music_request(message):
     parsed = parse_music_request(message)
-    if not parsed and not is_catalog_artist(message):
+    if not parsed and not is_catalog_artist(message) and not catalog_match(message):
         return None
     action, query = parsed or ("toca", message)
     if action.startswith(("procure", "pesquise")):

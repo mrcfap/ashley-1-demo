@@ -47,6 +47,8 @@ CATALOG = {
         ("Still Loving You", "Scorpions", ""),
         ("Wish You Were Here", "Pink Floyd", ""),
         ("Love of My Life", "Queen", ""),
+        ("Free Bird", "Lynyrd Skynyrd", "0LwcvjNJTuM"),
+        ("Sweet Home Alabama", "Lynyrd Skynyrd", "-35W_FWCT9Q"),
     ]),
     "rock animado": tracks("rock animado", [
         ("Livin’ on a Prayer", "Bon Jovi", "lDK9QqIzhwk"),
@@ -131,7 +133,7 @@ def catalog_match(query):
             title = normalized(track.title.replace("’", "").replace("'", ""))
             performer = normalized(track.artist)
             if name in {title, f"{title} {performer}", f"{performer} {title}", f"{title} de {normalized(track.artist)}",
-                        f"{title} por {normalized(track.artist)}"}:
+                        f"{title} por {normalized(track.artist)}", f"{title} do {performer}", f"{title} da {performer}"}:
                 return track
     return None
 
