@@ -423,6 +423,14 @@ def camera_ao_vivo():
     return FileResponse(FRONTEND / "camera_ao_vivo.html")
 
 
+@app.get("/commercial/catalog")
+def commercial_catalog(request: Request):
+    from app.core.commercial_catalog import catalog
+    account = getattr(request.state, "account", None)
+    if not account or account.get("age_group") != "adult" or not account.get("access_ready"):
+        raise HTTPException(403, "Conta adulta autenticada necessária.")
+    return {"agentes": catalog(capacidades()["capacidades"]), "modo": "catalogo_descritivo_sem_execucao"}
+
 @app.get("/capacidades")
 def capacidades():
     """Estados conservadores: não realiza chamadas pagas nem testes externos."""

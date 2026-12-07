@@ -1,6 +1,8 @@
 """Multi-user digital task workflow. External writes remain user-controlled."""
 from contextlib import contextmanager
 import os
+import hashlib
+import json
 import sqlite3
 import time
 import uuid
@@ -32,7 +34,7 @@ class PostgresTasks:
         self.conn = conn
 
     def execute(self, sql, params=()):
-        return self.conn.execute(sql.replace('?', '%s').replace(' tasks ', ' ashley_private.digital_tasks '), params)
+        return self.conn.execute(sql.replace('?', '%s').replace(' tasks ', ' ashley_private.digital_tasks ').replace(' digital_receipts ', ' ashley_private.digital_receipts '), params)
 
 
 @contextmanager
@@ -46,6 +48,8 @@ def connect():
             db.execute('CREATE TABLE IF NOT EXISTS ashley_private.digital_tasks (id TEXT PRIMARY KEY, owner TEXT NOT NULL, objetivo TEXT NOT NULL, url TEXT NOT NULL, status TEXT NOT NULL, created BIGINT NOT NULL)')
             db.execute('ALTER TABLE ashley_private.digital_tasks ENABLE ROW LEVEL SECURITY')
             db.execute('CREATE INDEX IF NOT EXISTS digital_tasks_owner_created ON ashley_private.digital_tasks (owner, created DESC)')
+            db.execute('CREATE TABLE IF NOT EXISTS ashley_private.digital_receipts (task_id TEXT PRIMARY KEY, owner TEXT NOT NULL, digest TEXT NOT NULL, observed BIGINT NOT NULL, status_http INTEGER)')
+            db.execute('ALTER TABLE ashley_private.digital_receipts ENABLE ROW LEVEL SECURITY')
             yield PostgresTasks(db)
         return
     if os.getenv('RENDER'):
@@ -56,6 +60,7 @@ def connect():
     try:
         with db:
             db.execute('CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, owner TEXT NOT NULL, objetivo TEXT NOT NULL, url TEXT NOT NULL, status TEXT NOT NULL, created INTEGER NOT NULL)')
+            db.execute("CREATE TABLE IF NOT EXISTS digital_receipts (task_id TEXT PRIMARY KEY, owner TEXT NOT NULL, digest TEXT NOT NULL, observed INTEGER NOT NULL, status_http INTEGER)")
             yield db
     finally:
         db.close()
@@ -112,8 +117,23 @@ async def inspect(task_id: str, data: Consent, request: Request):
     except Exception:
         raise HTTPException(503,'Navegador ou site indisponível.')
     with connect() as db:
-        db.execute("UPDATE tasks SET status='consultado' WHERE owner=? AND id=? AND status IN ('aguardando_autorizacao','consultado')",(uid,task_id))
-    return {'consulta':result,'envio_externo':False}
+        changed = db.execute("UPDATE tasks SET status='consultado' WHERE owner=? AND id=? AND status IN ('aguardando_autorizacao','consultado')",(uid,task_id))
+        if changed.rowcount != 1:
+            raise HTTPException(409, 'A tarefa mudou durante a consulta.')
+        receipt = {'task_id': task_id, 'digest': hashlib.sha256(json.dumps(result, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest(), 'observed': int(time.time()), 'status_http': result.get('status_http')}
+        db.execute("INSERT INTO digital_receipts AS receipts (task_id, owner, digest, observed, status_http) VALUES (?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET digest=excluded.digest, observed=excluded.observed, status_http=excluded.status_http WHERE receipts.owner=excluded.owner", (task_id, uid, receipt["digest"], receipt["observed"], receipt["status_http"]))
+    return {'consulta':result,'envio_externo':False,'comprovante':receipt}
+
+
+@router.get('/tasks/{task_id}/receipt')
+def receipt(task_id: str, request: Request):
+    uid = owner(request)
+    with connect() as db:
+        get(db,uid,task_id)
+        row = db.execute('SELECT task_id, digest, observed, status_http FROM digital_receipts WHERE owner=? AND task_id=?',(uid,task_id)).fetchone()
+        if row is None:
+            raise HTTPException(404, 'Consulta ainda não comprovada.')
+        return dict(row)
 
 
 @router.post('/tasks/{task_id}/handoff')
@@ -134,5 +154,6 @@ def cancel(task_id: str, request: Request):
     uid = owner(request)
     with connect() as db:
         get(db,uid,task_id)
+        db.execute('DELETE FROM digital_receipts WHERE owner=? AND task_id=?',(uid,task_id))
         db.execute('DELETE FROM tasks WHERE owner=? AND id=?',(uid,task_id))
     return {'apagado':True}

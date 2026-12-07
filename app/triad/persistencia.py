@@ -1,5 +1,6 @@
 import sqlite3
 import json
+import os
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -16,8 +17,24 @@ def conectar():
     finally:
         conn.close()
 
+@contextmanager
+def conectar_sessoes():
+    url = os.getenv("DATABASE_URL")
+    if not url or os.getenv("ASHLEY_REMOTE_CONTINUITY", "0") != "1":
+        with conectar() as conn:
+            yield conn
+        return
+    import psycopg
+    with psycopg.connect(url, connect_timeout=10) as conn:
+        conn.execute("CREATE SCHEMA IF NOT EXISTS ashley_private")
+        conn.execute("SET LOCAL search_path TO ashley_private")
+        class Adapter:
+            def execute(self, sql, params=()):
+                return conn.execute(sql.replace("?", "%s").replace("DEFAULT CURRENT_TIMESTAMP", "DEFAULT (CURRENT_TIMESTAMP::text)").replace("atualizado_em=CURRENT_TIMESTAMP", "atualizado_em=CURRENT_TIMESTAMP::text"), params)
+        yield Adapter()
+
 def inicializar():
-    with conectar() as conn:
+    with conectar_sessoes() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS triad_sessoes (
                 user_id TEXT NOT NULL,
@@ -30,7 +47,7 @@ def inicializar():
 
 def salvar(user_id, session_id, historico):
     dados = json.dumps(historico, ensure_ascii=False)
-    with conectar() as conn:
+    with conectar_sessoes() as conn:
         conn.execute("""
             INSERT INTO triad_sessoes (user_id, session_id, historico)
             VALUES (?, ?, ?)
@@ -41,7 +58,7 @@ def salvar(user_id, session_id, historico):
         """, (str(user_id), str(session_id), dados))
 
 def carregar(user_id, session_id):
-    with conectar() as conn:
+    with conectar_sessoes() as conn:
         row = conn.execute("""
             SELECT historico FROM triad_sessoes
             WHERE user_id=? AND session_id=?
@@ -49,7 +66,7 @@ def carregar(user_id, session_id):
     return json.loads(row[0]) if row else None
 
 def excluir(user_id, session_id):
-    with conectar() as conn:
+    with conectar_sessoes() as conn:
         cursor = conn.execute("""
             DELETE FROM triad_sessoes
             WHERE user_id=? AND session_id=?

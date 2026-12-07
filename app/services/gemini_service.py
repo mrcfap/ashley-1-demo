@@ -94,18 +94,23 @@ class GeminiService:
         long_job = current_job.get() is not None
         timeout_modelo = max(8, min(180 if long_job else 45, int(os.getenv("ASHLEY_MODEL_TIMEOUT_SECONDS", "45" if long_job else "25"))))
         deadline = monotonic() + budget_seconds - 0.5 if budget_seconds is not None else None
+        from app.services.model_budget import planned_models
+        try:
+            models = planned_models(self.chat_models)
+        except ValueError as exc:
+            raise HTTPException(503, str(exc)) from exc
         falhas = []
         client = self._client()
         try:
-            for index, model in enumerate(self.chat_models):
-                progress(f"Consultando modelo {index + 1} de {len(self.chat_models)}")
+            for index, model in enumerate(models):
+                progress(f"Consultando modelo {index + 1} de {len(models)}")
                 timeout = timeout_modelo
                 if deadline is not None:
                     remaining = deadline - monotonic()
                     if remaining <= 0:
                         falhas.append("timeout")
                         break
-                    later = len(self.chat_models) - index - 1
+                    later = len(models) - index - 1
                     # Reserve time for the next models while allowing fast failures to pass on their budget.
                     available = max(remaining / (later + 1), remaining - 7 * later)
                     timeout = min(timeout_modelo, available)

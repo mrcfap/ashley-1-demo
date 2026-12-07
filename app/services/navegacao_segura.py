@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 
 def validar_url(url: str) -> str:
     parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.port not in (None, 443) or any(c.isspace() or ord(c) < 32 for c in url) or "\\" in url:
         raise ValueError("Apenas endereços HTTPS públicos são permitidos")
     host = parsed.hostname.lower().rstrip(".")
     dominios = [d.strip().lower() for d in os.getenv("ASHLEY_BROWSER_ALLOWED_DOMAINS", "").split(",") if d.strip()]

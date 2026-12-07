@@ -19,7 +19,7 @@ _USER_PATHS = (
 def forbidden_identity_in_url(path, query, authenticated_user_id):
     uid = int(authenticated_user_id)
     for pattern in _USER_PATHS:
-        match = pattern.fullmatch(path)
+        match = pattern.fullmatch(path.rstrip("/") or "/")
         if match and int(match.group(1)) != uid:
             return True
     # Se há múltiplos parâmetros user_id, todos precisam coincidir.
