@@ -243,6 +243,10 @@ class GeminiService:
         raise self._media_error(ultimo, "imagem")
 
     async def gerar_video(self, prompt: str, aspect_ratio="16:9", resolution="720p"):
+        if os.getenv("ASHLEY_CLOUD_VIDEO", "").lower() == "agnes" and resolution == "720p":
+            from app.services.cloud_providers import agnes_video
+            raw, model = await agnes_video(prompt, aspect_ratio)
+            return self._save_media(raw, "mp4"), model
         timeout = max(15, int(os.getenv("VIDEO_TIMEOUT_SECONDS", "600")))
         client = self._client(http_options=types.HttpOptions(api_version="v1beta", timeout=timeout * 1000))
         formato = {
