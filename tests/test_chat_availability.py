@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -35,7 +35,10 @@ def test_panel_question_answers_locally_if_model_is_unavailable(monkeypatch):
 async def test_model_timeout_leaves_time_for_fallback(tmp_path, monkeypatch):
     service = GeminiService(tmp_path, tmp_path)
     service.chat_models = ["primeiro", "segundo", "terceiro"]
-    client = SimpleNamespace(interactions=SimpleNamespace(create=lambda **kw: kw["model"]))
+    client = SimpleNamespace(aio=SimpleNamespace(
+        models=SimpleNamespace(generate_content=AsyncMock(side_effect=lambda **kw: kw["model"])),
+        aclose=AsyncMock(),
+    ), close=Mock())
     monkeypatch.setattr(service, "_client", lambda: client)
     monkeypatch.setenv("ASHLEY_MODEL_TIMEOUT_SECONDS", "25")
     now = 0.0
@@ -48,7 +51,7 @@ async def test_model_timeout_leaves_time_for_fallback(tmp_path, monkeypatch):
         if model == "primeiro":
             now += timeout
             raise TimeoutError
-        return SimpleNamespace(output_text="Resposta do segundo modelo.")
+        return SimpleNamespace(text="Resposta do segundo modelo.")
 
     with patch("app.services.gemini_service.monotonic", side_effect=lambda: now):
         with patch("app.services.gemini_service.asyncio.wait_for", side_effect=invoke):
