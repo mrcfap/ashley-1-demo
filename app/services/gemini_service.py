@@ -84,9 +84,26 @@ class GeminiService:
 
     async def chat_com_fallback(self, system, message, history, *, budget_seconds=None):
         """Tenta cada modelo uma vez; reporta limites sem expor credenciais."""
-        if os.getenv("ASHLEY_CLOUD_CHAT", "").lower() == "groq":
+        if os.getenv("ASHLEY_CLOUD_CHAT", "").strip().lower() == "groq":
             from app.services.cloud_providers import groq_chat
-            return await groq_chat(system, message, history, timeout=min(25, budget_seconds) if budget_seconds is not None else 25)
+            # Reserva parte do orçamento para Gemini, inclusive no ECOS híbrido.
+            budget = float(budget_seconds if budget_seconds is not None else
+                           os.getenv("ASHLEY_HYBRID_CLOUD_TIMEOUT", "30"))
+            started = monotonic()
+            groq_timeout = min(25.0, max(0.1, budget * 0.5))
+            try:
+                return await asyncio.wait_for(
+                    groq_chat(system, message, history, timeout=groq_timeout),
+                    timeout=groq_timeout,
+                )
+            except (HTTPException, asyncio.TimeoutError) as exc:
+                logging.getLogger("ashley.chat").warning(
+                    "GROQ_FALLBACK Gemini status=%s", getattr(exc, "status_code", 504))
+                if not self.configured:
+                    raise
+                budget_seconds = budget - (monotonic() - started)
+                if budget_seconds <= 1:
+                    raise HTTPException(504, "Orçamento de chat esgotado.") from None
         texto_historico = "\n".join(
             f'{x.get("role", "user")}: {x.get("content", "")[:3000]}'
             for x in history[-12:]

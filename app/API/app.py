@@ -70,12 +70,18 @@ async def consolidar_periodicamente():
 @asynccontextmanager
 async def lifespan(app):
     tarefa = asyncio.create_task(consolidar_periodicamente())
+    tarefas = [tarefa]
+    if os.getenv("GROQ_VALIDATE_ON_STARTUP", "0").strip() == "1":
+        from app.services.cloud_providers import groq_startup_probe
+        tarefas.append(asyncio.create_task(groq_startup_probe()))
     try:
         yield
     finally:
-        tarefa.cancel()
-        with suppress(asyncio.CancelledError):
-            await tarefa
+        for tarefa in tarefas:
+            tarefa.cancel()
+        for tarefa in tarefas:
+            with suppress(asyncio.CancelledError):
+                await tarefa
 
 
 app = FastAPI(

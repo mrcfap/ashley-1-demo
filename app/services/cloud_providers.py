@@ -1,27 +1,64 @@
 import os
+import asyncio
+import logging
 import httpx
 from fastapi import HTTPException
 
+log = logging.getLogger("ashley.chat")
+GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
+
+
 async def groq_chat(system, message, history, timeout=25):
-    key = os.getenv("GROQ_API_KEY")
+    key = os.getenv("GROQ_API_KEY", "").strip()
     if not key:
         raise HTTPException(503, "Groq não configurado.")
-    model = os.getenv("GROQ_CHAT_MODEL", "openai/gpt-oss-120b")
+    model = os.getenv("GROQ_CHAT_MODEL", "").strip() or GROQ_DEFAULT_MODEL
     messages = [{"role": "system", "content": system}]
-    messages += [{"role": x["role"], "content": x["content"][:3000]} for x in history[-12:] if isinstance(x, dict) and x.get("role") in ("user", "assistant") and isinstance(x.get("content"), str)]
+    messages += [{"role": x["role"], "content": x["content"][:3000]} for x in (history or [])[-12:] if isinstance(x, dict) and x.get("role") in ("user", "assistant") and isinstance(x.get("content"), str)]
     messages.append({"role": "user", "content": message})
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post("https://api.groq.com/openai/v1/chat/completions", headers={"Authorization": "Bearer " + key}, json={"model": model, "messages": messages})
+            response = await asyncio.wait_for(client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": "Bearer " + key},
+                json={"model": model, "messages": messages},
+            ), timeout=timeout)
             response.raise_for_status()
             answer = response.json()["choices"][0]["message"]["content"]
             if not isinstance(answer, str) or not answer.strip():
                 raise ValueError("empty")
+            log.warning("GROQ_CHAT success model=%s", model)
             return answer.strip(), model
     except httpx.HTTPStatusError as exc:
-        raise HTTPException(429 if exc.response.status_code == 429 else 502, "Groq indisponível.") from None
+        status = exc.response.status_code
+        log.warning("GROQ_CHAT failure http_status=%s", status)
+        status_messages = {
+            401: "Groq: autenticação recusada.",
+            403: "Groq: acesso ao modelo ou projeto recusado.",
+            404: "Groq: modelo não encontrado.",
+            429: "Groq: limite de requisições atingido.",
+        }
+        raise HTTPException(status if status in status_messages else 502,
+                            status_messages.get(status, "Groq indisponível.")) from None
+    except (asyncio.TimeoutError, httpx.TimeoutException):
+        log.warning("GROQ_CHAT failure timeout")
+        raise HTTPException(504, "Groq excedeu o tempo de resposta.") from None
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+        log.warning("GROQ_CHAT failure invalid_response_or_network")
         raise HTTPException(502, "Groq não retornou resposta válida.") from None
+
+
+async def groq_startup_probe():
+    """Teste opt-in, sem conta, memória ou dados do usuário."""
+    try:
+        answer, model = await groq_chat("Responda apenas OK.", "Teste de conectividade.", [], timeout=15)
+        if answer:
+            log.warning("GROQ_PROBE success model=%s", model)
+    except HTTPException as exc:
+        log.warning("GROQ_PROBE failure status=%s", exc.status_code)
+    except Exception as exc:
+        log.warning("GROQ_PROBE failure type=%s", type(exc).__name__)
+
 
 async def cloudflare_image(prompt):
     account = os.getenv("CLOUDFLARE_ACCOUNT_ID")
