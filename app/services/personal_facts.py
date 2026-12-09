@@ -9,7 +9,7 @@ def norm(s):
     return ' '.join(re.findall(r'[a-z0-9]+', ''.join(c for c in unicodedata.normalize('NFKD', str(s).casefold()) if not unicodedata.combining(c))))
 
 SLOTS = {
-    'cachorro': ('cachorro', 'cao', 'pet', 'animal de estimacao', 'nome cachorro', 'nome do cachorro', 'nome do meu cachorro', 'nome do cao', 'meu cachorro', 'meu cao', 'animal estimacao'),
+    'cachorro': ('cachorro', 'cao', 'pet', 'animal de estimacao', 'nome cachorro', 'nome do cachorro', 'nome do meu cachorro', 'nome do cao', 'meu cachorro', 'meu cao', 'animal estimacao', 'pet usuario', 'cachorro usuario', 'nome do animal de estimacao'),
     'pseudonimo': ('pseudonimo', 'pseudonimo literario', 'nome artistico', 'nome de autor', 'meu pseudonimo', 'pseudonimo usuario', 'nome autor'),
     'time': ('time', 'time do coracao', 'time favorito', 'clube de futebol', 'clube', 'meu time', 'time coracao', 'time usuario'),
     'obras': ('obras', 'livros', 'minhas obras', 'meus livros', 'bibliografia', 'titulos publicados',
@@ -52,15 +52,36 @@ _WRITE = re.compile(
     re.I,
 )
 _PROFILE = re.compile(
-    r'(?:o que (?:voce|vc) sabe (?:de|sobre) mim|'
+    r'(?:(?:me (?:diz|diga) )?o que (?:voce|vc) sabe (?:de|sobre) mim|'
     r'(?:cheque|verifique|consulte|mostre) (?:novamente )?(?:as )?minhas informacoes(?: que estao ai)?)'
 )
 _WORKS = re.compile(r'(?:quais (?:sao )?(?:os |as )?(?:meus livros|minhas obras)(?: publicad[oa]s)?|quais (?:livros|obras) eu (?:escrevi|publiquei)|liste (?:meus livros|minhas obras))')
 _ARTIST = re.compile(r'(?:qual (?:e )?(?:o )?meu nome (?:literario|de autor)|como eu assino (?:meus livros|minhas obras))')
 
 
+def explicit_pet_name(message):
+    """Recover direct, user-authored pet declarations, including natural corrections."""
+    if "?" in message:
+        return None
+    direct = re.fullmatch(r"(?:meu (?:cachorro|cão|pet) (?:é|se chama)|o nome do meu (?:cachorro|cão|pet) é) ([\wÀ-ÿ-]+)[.!]?", message.strip(), re.I)
+    reverse = re.fullmatch(r"([\wÀ-ÿ-]+) (?:é|e) (?:o )?meu (?:cachorro|cão|pet)[.!]?", message.strip(), re.I)
+    # A pronoun alone is ambiguous. Require explicit reference to the dog's name
+    # or a clear instruction to remember it with a known history context.
+    correction = re.search(r"\bnome (?:do meu (?:cachorro|cão|pet)|dele) (?:é|e) ([\wÀ-ÿ-]+)(?:[.!]|\s+(?:você|voce) (?:tem que|deve) guardar o nome dele|$)", message, re.I)
+    if correction and not re.search(r"\bnome do meu (?:cachorro|cão|pet)\b", message, re.I):
+        correction = None
+    m = direct or reverse or correction
+    return clean_value("cachorro", m[1]) if m else None
+
+
 def _resolve_legacy(store, uid, message):
     q = norm(message)
+    pet = explicit_pet_name(message)
+    if pet:
+        store.guardar(uid, 'fato_pessoal_confirmado', 'cachorro', pet, 1, 1)
+        if any(r['chave']=='cachorro' and r['conteudo']==pet for r in store.fatos_confirmados(uid)):
+            return f'Registrei: seu cachorro se chama {pet}.'
+        return 'Não consegui confirmar a gravação.'
     write = _WRITE.fullmatch(message.strip())
     if write and '?' not in message:
         slot = slot_for(write[1]); value = clean_value(slot, write[2])
@@ -71,7 +92,9 @@ def _resolve_legacy(store, uid, message):
                 return f'Registrei: {LABEL[slot].lower()} {value}.'
             return 'Não consegui confirmar a gravação.'
     direct = re.fullmatch(r'(?:qual (?:e )?(?:o )?(?:nome (?:do |de )?)?(?:meu |minha )?|como se chama (?:o )?meu )(.+)', q)
-    if _WORKS.fullmatch(q):
+    if re.fullmatch(r'(?:e )?(?:o )?que (?:voce )?pode dizer sobre (?:o )?meu (?:cachorro|cao|pet)', q):
+        slot = 'cachorro'
+    elif _WORKS.fullmatch(q):
         slot = 'obras'
     elif _ARTIST.fullmatch(q):
         slot = 'pseudonimo'
@@ -83,6 +106,13 @@ def _resolve_legacy(store, uid, message):
     candidates = {}
     for s in ([slot] if slot else SLOTS):
         consulta = {'obras': 'obras livros bibliografia', 'pseudonimo': 'pseudonimo autor escritor'}.get(s, s)
+        # Confirmed facts must not be displaced by the relevance cut-off of generic retrieval.
+        confirmed = store.fatos_confirmados(uid)
+        exact = next((clean_value(s, r['conteudo']) for r in confirmed
+                      if slot_for(r['chave']) == s and clean_value(s, r['conteudo'])), None)
+        if exact:
+            candidates[s] = exact
+            continue
         rows = store.buscar(uid, consulta, 50)
         valid = []
         for r in rows:
@@ -90,7 +120,14 @@ def _resolve_legacy(store, uid, message):
             v = clean_value(s, r['conteudo'])
             if v: valid.append((r['categoria']=='fato_pessoal_confirmado', str(r['atualizado_em']), v))
         if not valid and hasattr(store, 'entradas_recentes'):
-            for entry in store.entradas_recentes(uid):
+            entries = store.entradas_recentes(uid)
+            for index, entry in enumerate(entries):
+                if s == 'cachorro':
+                    older = [{'role':'user','content': item} for item in reversed(entries[index+1:index+4])]
+                    v = explicit_pet_name(contextualize_pet(entry, older))
+                    if v:
+                        valid.append((False, '', v))
+                        break
                 match = _WRITE.fullmatch(entry.strip())
                 if match and '?' not in entry and slot_for(match[1]) == s:
                     v = clean_value(s, match[2])
@@ -196,9 +233,23 @@ def resolve(store, uid, message):
     return None
 
 
-async def resposta_memoria_pessoal(store, uid, message, *, timeout=12):
+def contextualize_pet(message, history):
+    q = norm(message)
+    if not (re.fullmatch(r"(?:qual (?:e )?o nome dele|como ele se chama)", q) or
+            re.search(r"\bnome dele (?:e|é)\b", message, re.I)):
+        return message
+    recent = [norm(x.get("content", "")) for x in history[-6:]
+              if isinstance(x, dict) and x.get("role") == "user"]
+    if not any(re.search(r"\b(?:meu cachorro|meu cao|meu pet)\b", x) for x in recent):
+        return message
+    if re.fullmatch(r"(?:qual (?:e )?o nome dele|como ele se chama)", q):
+        return "Qual o nome do meu cachorro?"
+    return re.sub(r"\bnome dele (?:e|é)\b", "nome do meu cachorro é", message, count=1, flags=re.I)
+
+
+async def resposta_memoria_pessoal(store, uid, message, *, timeout=12, history=()):
     try:
-        return await asyncio.wait_for(asyncio.to_thread(resolve, store, uid, message), timeout=timeout)
+        return await asyncio.wait_for(asyncio.to_thread(resolve, store, uid, contextualize_pet(message, history)), timeout=timeout)
     except Exception:
         logging.getLogger('ashley.chat').exception('Falha ao consultar a memória pessoal')
         return 'Não consegui acessar a memória pessoal agora. Tente novamente.'

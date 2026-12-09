@@ -261,6 +261,23 @@ class GeminiService:
         raise self._media_error(ultimo, "imagem")
 
     async def processar_foto(self, raw: bytes, mime: str, prompt: str, *, editar: bool):
+        from app.services.image_workflow import simple_enhancement, enhance_photo
+        if editar and simple_enhancement(prompt):
+            improved = await asyncio.to_thread(enhance_photo, raw)
+            return self._save_media(improved, "png"), "pillow-enhancement-local"
+        try:
+            return await self._processar_foto_gemini(raw, mime, prompt, editar=editar)
+        except HTTPException as exc:
+            logging.getLogger("ashley.chat").warning("PHOTO provider=gemini edit=%s status=%s", editar, exc.status_code)
+            if not editar and exc.status_code in (429, 502, 503, 504) and os.getenv("GROQ_API_KEY"):
+                from app.services.cloud_providers import groq_vision
+                return await groq_vision(raw, mime, prompt)
+            if editar and exc.status_code in (429, 502, 503, 504):
+                raise HTTPException(exc.status_code, "Edição criativa indisponível no provedor Google. "
+                    "A foto original foi preservada. Use 'melhore a imagem' para ajuste local gratuito de nitidez e contraste.") from None
+            raise
+
+    async def _processar_foto_gemini(self, raw: bytes, mime: str, prompt: str, *, editar: bool):
         """Always provide the actual source pixels; never fall back to text-to-image."""
         client = self._client(http_options=types.HttpOptions(
             timeout=65_000, retry_options=types.HttpRetryOptions(attempts=1)))

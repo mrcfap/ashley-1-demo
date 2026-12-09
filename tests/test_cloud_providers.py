@@ -119,3 +119,16 @@ async def test_groq_probe_failure_does_not_stop_startup(caplog):
         await cloud_providers.groq_startup_probe()
     assert "GROQ_PROBE failure status=403" in caplog.text
     assert "privado" not in caplog.text
+
+@pytest.mark.asyncio
+async def test_groq_vision_sends_image_and_returns_text(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "fake")
+    monkeypatch.delenv("GROQ_VISION_MODEL", raising=False)
+    raw = b"mock-pixels"
+    response = httpx.Response(200, json={"choices":[{"message":{"content":"Imagem de teste."}}]},
+                              request=httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions"))
+    with patch.object(httpx.AsyncClient, "post", new=AsyncMock(return_value=response)) as post:
+        result = await cloud_providers.groq_vision(raw, "image/png", "analise")
+    assert result == ("Imagem de teste.", "qwen/qwen3.8-27b")
+    payload = post.call_args.kwargs["json"]
+    assert payload["messages"][0]["content"][1]["image_url"]["url"] == "data:image/png;base64,"+base64.b64encode(raw).decode()

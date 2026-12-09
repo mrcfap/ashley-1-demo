@@ -3,7 +3,7 @@ import io
 import re
 import unicodedata
 import warnings
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageOps, ImageEnhance, ImageFilter, UnidentifiedImageError
 from fastapi import HTTPException
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -50,3 +50,40 @@ def normalize_image(raw):
                 return out.getvalue(), mime
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
         raise HTTPException(422, "Imagem inválida ou corrompida. Envie uma foto PNG, JPEG ou WebP.") from exc
+
+def _plain(prompt):
+    return " ".join(re.findall(r"[a-z0-9]+", "".join(c for c in
+        unicodedata.normalize("NFKD", prompt.casefold()) if not unicodedata.combining(c))))
+
+
+def simple_enhancement(prompt):
+    """Only uncomplicated quality requests; do not silently simplify creative edits."""
+    return bool(re.fullmatch(
+        r"(?:por favor )?(?:melhore|melhorar|aperfeicoe|aprimor[e]|retoque)"
+        r"(?: (?:a |essa |esta |minha |esta minha )?(?:imagem|foto|fotografia|isso))?"
+        r"(?: (?:que enviei|enviada|anexada|original|anterior))?(?: por favor)?",
+        _plain(prompt)))
+
+
+def requires_reference(prompt):
+    text = _plain(prompt)
+    return simple_enhancement(prompt) or bool(re.search(
+        r"\b(?:essa|esta|aquela|ultima|anterior|original|enviada|anexada) (?:imagem|foto|fotografia)\b"
+        r"|\b(?:imagem|foto|fotografia) (?:original|enviada|anexada|anterior|que enviei)\b"
+        r"|^(?:por favor )?(?:melhore|melhorar|edite|retoque|corrija|altere|refaca|analise|descreva|avalie|troque|mude|remova|ajuste|clareie|escureca)\b",
+        text))
+
+
+def enhance_photo(raw):
+    """Non-generative enhancement: retain composition, dimensions and transparency."""
+    with Image.open(io.BytesIO(raw)) as source:
+        alpha = source.getchannel("A") if "A" in source.getbands() else None
+        image = source.convert("RGB")
+        image = ImageEnhance.Contrast(image).enhance(1.08)
+        image = ImageEnhance.Color(image).enhance(1.04)
+        image = image.filter(ImageFilter.UnsharpMask(radius=1.3, percent=75, threshold=3))
+        if alpha is not None:
+            image.putalpha(alpha)
+        result = io.BytesIO()
+        image.save(result, format="PNG")
+        return result.getvalue()

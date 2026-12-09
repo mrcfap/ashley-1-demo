@@ -133,3 +133,40 @@ def test_invalid_file_never_reaches_provider(api_env, monkeypatch):
     assert res.status_code==422,res.text
     visual.assert_not_called()
     assert not list(api.UPLOADS.iterdir())
+
+@pytest.mark.asyncio
+async def test_generic_enhancement_uses_pixels_without_any_api(monkeypatch, tmp_path):
+    service = GeminiService(tmp_path, tmp_path)
+    monkeypatch.setattr(service, "_client", Mock(side_effect=AssertionError("no cloud")))
+    raw = picture()
+    result, model = await service.processar_foto(raw, "image/png", "melhore", editar=True)
+    assert model == "pillow-enhancement-local"
+    with Image.open(result) as image:
+        assert image.size == (32, 24)
+        assert image.getpixel((0, 0))[0] > 200
+
+
+@pytest.mark.asyncio
+async def test_quota_fallback_analysis_not_creative_edit(monkeypatch, tmp_path):
+    service = GeminiService(tmp_path, tmp_path)
+    monkeypatch.setenv("GROQ_API_KEY", "fake-test-key")
+    monkeypatch.setattr(service, "_processar_foto_gemini", AsyncMock(side_effect=HTTPException(429, "quota")))
+    vision = AsyncMock(return_value=("Foto vermelha.", "qwen/qwen3.8-27b"))
+    monkeypatch.setattr("app.services.cloud_providers.groq_vision", vision)
+    raw = picture()
+    assert await service.processar_foto(raw, "image/png", "analise", editar=False) == ("Foto vermelha.", "qwen/qwen3.8-27b")
+    vision.assert_awaited_once_with(raw, "image/png", "analise")
+    with pytest.raises(HTTPException) as err:
+        await service.processar_foto(raw, "image/png", "mude o fundo para azul", editar=True)
+    assert err.value.status_code == 429
+    assert vision.await_count == 1
+
+
+def test_bare_edit_cannot_generate_text_image(api_env, monkeypatch):
+    api, client, uid, auth = api_env
+    generator = AsyncMock()
+    monkeypatch.setattr(api.gemini, "gerar_imagem", generator)
+    for prompt in ("melhore", "melhore a imagem", "melhore a imagem seja criativa"):
+        res = client.post("/imagem/gerar", headers=auth, json={"user_id": uid, "prompt": prompt})
+        assert res.status_code == 422, res.text
+    generator.assert_not_called()

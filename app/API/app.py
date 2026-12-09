@@ -596,6 +596,13 @@ async def chat(data: ChatInput, request: Request):
         raise HTTPException(status_code=403, detail="Solicitação bloqueada pela política de segurança.")
     persona = data.persona if data.persona in ("Ashley", "Ashen") else "Ashley"
     account = request.state.account
+    from app.relationship.motor_conexao_humana import responder_consentimento
+    consent_answer = await asyncio.to_thread(
+        responder_consentimento, lambda: orquestrador(data.user_id).motor_conexao,
+        data.user_id, data.message, account["age_group"] != "adult")
+    if consent_answer is not None:
+        return {"answer": consent_answer, "persona": persona, "language": "pt-BR",
+                "user_id": data.user_id, "model": "consentimento-verificado"}
     if account["age_group"] == "adult":
         music = await handle_music_command(account, MusicCommand(message=data.message))
         if music:
@@ -645,7 +652,7 @@ async def chat(data: ChatInput, request: Request):
         from app.services.memoria_compartilhada import responder_lembrete
         from app.services.personal_facts import resposta_memoria_pessoal
         pessoal = await resposta_memoria_pessoal(
-            memoria_longa, data.user_id, data.message, timeout=MEMORY_TIMEOUT_SECONDS
+            memoria_longa, data.user_id, data.message, timeout=MEMORY_TIMEOUT_SECONDS, history=data.history
         )
         if pessoal is not None:
             return {"answer": pessoal, "persona": persona, "language": "pt-BR",
@@ -727,8 +734,8 @@ async def chat(data: ChatInput, request: Request):
         'Não deduza apelidos nem associe rostos ao cadastro sem confirmação.'
         if nome_cadastrado else 'PERFIL AUTENTICADO: Não há nome cadastrado disponível.'
     )
-    conexao_prompt, conexao_sinais = oq.motor_conexao.instrucoes(
-        data.message, data.user_id, menor=(age_group != 'adult'), persona=persona
+    conexao_prompt, conexao_sinais = await asyncio.to_thread(
+        oq.motor_conexao.instrucoes, data.message, data.user_id, menor=(age_group != 'adult'), persona=persona
     )
     # Pistas pragmáticas efêmeras: não persistem e não alteram políticas de segurança.
     try:
@@ -991,7 +998,7 @@ CONTEXTO DO ORQUESTRADOR:
             }
 
     try:
-        oq.motor_conexao.registrar_acompanhamento(data.user_id, data.message, menor=(age_group != 'adult'))
+        await asyncio.wait_for(asyncio.to_thread(oq.motor_conexao.registrar_acompanhamento, data.user_id, data.message, menor=(age_group != 'adult')), timeout=MEMORY_TIMEOUT_SECONDS)
     except Exception:
         logger_chat.exception('Falha isolada ao registrar acompanhamento relacional')
 
@@ -1048,7 +1055,7 @@ CONTEXTO DO ORQUESTRADOR:
         "conexao_humana": {
             "enabled": True,
             "categoria": conexao_sinais['categoria'],
-            "acompanhamento_autorizado": oq.motor_conexao.consentimento(data.user_id),
+            "acompanhamento_autorizado": conexao_sinais.get("consentimento_confirmado", False),
         },
         "automatic_memory": memoria_automatica,
         "visual_session": {
@@ -1354,6 +1361,9 @@ async def _publicar_midia(data, categoria, arquivo, model):
 
 @app.post("/imagem/gerar")
 async def gerar_imagem(data: ImagemInput):
+    from app.services.image_workflow import requires_reference
+    if requires_reference(data.prompt):
+        raise HTTPException(422, "Este pedido exige uma imagem original. Envie ou capture a fotografia.")
     _validar_pedido_midia(data.prompt)
     arquivo, model = await gemini.gerar_imagem(data.prompt, aspect_ratio=data.aspect_ratio)
     return await _publicar_midia(data, "imagem_gerada", arquivo, model)

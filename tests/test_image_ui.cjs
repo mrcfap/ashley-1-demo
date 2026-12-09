@@ -57,8 +57,14 @@ vm.runInContext(slice('const visualContext={};','let visiblePersona=')+
  vm.runInContext("openModal('image')",sandbox);$('modalPrompt').value='melhore esta foto';
  const count=requests.length;await $('runModal').onclick();assert.equal(requests.length,count);
  await $('imageCamera').onclick();assert.equal($('imageCameraVideo').hidden,false);
- await $('imageCamera').onclick();assert.equal(cameraStopped,1);
- assert.equal(vm.runInContext('modalPhoto.name',sandbox),'foto-camera.jpg');
+ $('modalPrompt').value='melhore';
+ await $('runModal').onclick();assert.equal(cameraStopped,1);
+ assert.equal(requests.at(-1)[0],'/imagem/processar');
+ assert.equal(requests.at(-1)[1].body.get('prompt'),'melhore');
+ assert.equal(vm.runInContext("contextPhoto('original').name",sandbox),'foto-camera.jpg');
+ vm.runInContext("openModal('image')",sandbox);
+ $('modalPrompt').value='melhore';await $('runModal').onclick();
+ assert.equal(requests.at(-1)[0],'/imagem/processar');
  $('cancelModal').onclick();assert.equal($('imageSourcePreview').hidden,true);
  vm.runInContext("openModal('image')",sandbox);$('modalPrompt').value='gere uma paisagem';
  await $('runModal').onclick();assert.equal(requests.at(-1)[0],'/imagem/gerar');

@@ -374,11 +374,11 @@ let dualMode=false, dualSession=null, dualContext=[];
 const conversationKey=()=>dualMode?'Dupla':visiblePersona;
 const attachmentStatus={};
 const visualContext={}; // In-memory for this conversation only; never stored across accounts.
-let modalPhoto=null, modalPhotoUrl=null, modalCameraStream=null, modalCameraVersion=0;
+let modalPhoto=null, modalPhotoUrl=null, modalCameraStream=null, modalCameraVersion=0, modalCameraPending=false;
 function isPhoto(file){return !!file&&(/\.(?:png|jpe?g|webp)$/i.test(file.name)||/^image\/(?:png|jpeg|webp)$/.test(file.type))}
 function visualReference(message){
  const n=message.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
- return /\b(?:essa|esta|aquela|ultima|anterior|original|enviada|anexada)\s+(?:imagem|foto|fotografia)\b|\b(?:imagem|foto|fotografia)\s+(?:original|enviada|anexada|anterior|que enviei)\b|\b(?:o que|oque) (?:voce )?acha d[ae] (?:imagem|foto|fotografia)\b|\b(?:melhore|edite|analise|descreva|retoque|corrija|avalie|refaca)\s+(?:(?:a|essa|esta)\s+)?(?:imagem|foto|fotografia|isso)\b|\b(?:troque|mude|remova|altere|clareie|escureca|retire|ajuste)\b.*\b(?:fundo|luz|iluminacao|foto|imagem|cor|roupa)\b/.test(n);
+ return /^(?:por favor )?(?:melhore|melhorar|edite|retoque|corrija|refaca|analise|descreva|avalie)[.!? ]*$/.test(n.trim())||/\b(?:essa|esta|aquela|ultima|anterior|original|enviada|anexada)\s+(?:imagem|foto|fotografia)\b|\b(?:imagem|foto|fotografia)\s+(?:original|enviada|anexada|anterior|que enviei)\b|\b(?:o que|oque) (?:voce )?acha d[ae] (?:imagem|foto|fotografia)\b|\b(?:melhore|edite|analise|descreva|retoque|corrija|avalie|refaca)\s+(?:(?:a|essa|esta)\s+)?(?:imagem|foto|fotografia|isso)\b|\b(?:troque|mude|remova|altere|clareie|escureca|retire|ajuste)\b.*\b(?:fundo|luz|iluminacao|foto|imagem|cor|roupa)\b/.test(n);
 }
 function contextPhoto(message){
  const context=visualContext[conversationKey()];
@@ -386,7 +386,7 @@ function contextPhoto(message){
 }
 function rememberPhoto(key,file,original=file){visualContext[key]={original,latest:file}}
 function stopModalCamera(){
- modalCameraVersion++;
+ modalCameraVersion++;modalCameraPending=false;
  modalCameraStream?.getTracks().forEach(track=>track.stop());modalCameraStream=null;
  $('imageCameraVideo').srcObject=null;$('imageCameraVideo').hidden=true;
  $('imageCamera').textContent='📷 Tirar foto';
@@ -420,7 +420,8 @@ $('imageCamera').onclick=async()=>{
   }catch(e){$('imageSourceStatus').textContent=e.message}
   return;
  }
- const version=++modalCameraVersion;
+ if(modalCameraPending)return;
+ const version=++modalCameraVersion;modalCameraPending=true;
  try{
   if(!navigator.mediaDevices?.getUserMedia)throw Error('Câmera indisponível neste navegador.');
   const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false});
@@ -428,7 +429,7 @@ $('imageCamera').onclick=async()=>{
   modalCameraStream=stream;video.srcObject=stream;video.hidden=false;
   $('imageCamera').textContent='📷 Capturar foto';
   $('imageSourceStatus').textContent='Posicione a câmera e clique em Capturar foto.';
- }catch(e){if(version===modalCameraVersion)$('imageSourceStatus').textContent='Não foi possível abrir a câmera. Confira a permissão do navegador.'}
+ }catch(e){if(version===modalCameraVersion)$('imageSourceStatus').textContent='Não foi possível abrir a câmera. Confira a permissão do navegador.'}finally{if(version===modalCameraVersion)modalCameraPending=false;}
 };
 window.addEventListener('pagehide',stopModalCamera);
 
@@ -502,6 +503,7 @@ async function dualChat(message,{playMusic=false}={}){
   method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({message:pedidoComite?pedidoComite[1]:message,turns:pedidoComite?4:2,session_id:dualSession,context:dualSession?[]:dualContext})
  });
+ if(data.model==='consentimento-verificado')window.dispatchEvent(new Event('conexao-atualizada'));
  if(data.youtube_url){
   addArtifact(answerOf(data),'Dupla',{youtube_url:data.youtube_url});
   return;
@@ -542,11 +544,12 @@ async function verificarSaude(){
  try{
   const resposta=await fetch(endpoint('/health'),{cache:'no-store',signal:AbortSignal.timeout(5000)});
   if(!resposta.ok||(await resposta.json()).status!=='ok')throw new Error('API indisponível');
+  if(falhasSaude>=3)add('Conexão com a API restabelecida.','system');
   falhasSaude=0;
  }catch{
   falhasSaude++;
   if(falhasSaude===3){
-   add('A API da Axyntora não respondeu a três verificações seguidas. Horário: '+new Date().toLocaleTimeString(i18n.language),'system');
+   add('Conexão com a API temporariamente indisponível (rede ou inicialização do servidor). Horário: '+new Date().toLocaleTimeString(i18n.language),'system');
   }
  }
 }
@@ -981,7 +984,7 @@ async function runCreation(mode,prompt,options={}){
     if(persona===conversationKey())void speak(answerOf(d));
    }else if(d.acao==='editar'){
     const url=urlOf(d), blob=await fetchArtifact(url), preview=URL.createObjectURL(blob);
-    addArtifact('Imagem editada a partir da fotografia enviada.',persona,{type:'image',preview,originalPreview:URL.createObjectURL(source),files:[{label:'Baixar arquivo',url,name:d.arquivo}]});
+    addArtifact(d.model==='pillow-enhancement-local'?'Foto aprimorada localmente (nitidez e contraste, sem IA generativa).':'Imagem editada a partir da fotografia enviada.',persona,{type:'image',preview,originalPreview:URL.createObjectURL(source),files:[{label:'Baixar arquivo',url,name:d.arquivo}]});
     rememberPhoto(persona,new File([blob],d.arquivo,{type:blob.type}),original);
    }else throw Error('Resultado visual inválido.');
    if(selectedFile===source){selectedFile=null;$('fileInput').value='';renderFile()}
@@ -1024,7 +1027,10 @@ $('form').onsubmit=async e=>{
  if(selectedFile)add(`📎 ${selectedFile.name}`,'user');
  $('message').value='';
  if(!dualMode&&(!mode||mode==='image')&&(isPhoto(selectedFile)||(!selectedFile&&visualReference(msg)&&(!visionStream||!pedidoVisual(msg)||/enviad|anexad|original|anterior|ultima/i.test(msg))))){
-  const source=isPhoto(selectedFile)?selectedFile:contextPhoto(msg);
+  let source=isPhoto(selectedFile)?selectedFile:contextPhoto(msg);
+  if(!source&&!selectedFile&&visionStream&&!/enviad|anexad|original|anterior|ultima/i.test(msg)&&/^(?:melhore|edite|retoque|corrija|refaça)/i.test(msg)){
+   try{const blob=await (await fetch(cameraFrame(visionVideo))).blob();source=new File([blob],'foto-camera.jpg',{type:'image/jpeg'});}catch(e){add('Não foi possível capturar a câmera: '+e.message,'system');return;}
+  }
   if(!source){add('Envie a imagem ou tire uma foto para que eu possa analisá-la ou editá-la.','system');return;}
   await runCreation('image',msg||'Analise a fotografia.',{source});return;
  }
@@ -1476,6 +1482,11 @@ $('runModal').onclick=async()=>{
  let prompt=$('modalPrompt').value.trim();if(busy)return;
  const options={};
  if(modalMode==='image'){
+  if(modalCameraPending){$('imageSourceStatus').textContent='Aguarde a câmera abrir.';return;}
+  if(modalCameraStream){
+   await $('imageCamera').onclick();
+   if(modalCameraStream||!modalPhoto)return;
+  }
   options.source=modalPhoto||(visualReference(prompt)?contextPhoto(prompt):null);
   if(!prompt&&options.source)prompt='Analise a fotografia.';
   if(!prompt)return;
@@ -1683,6 +1694,7 @@ $('persona').onchange=()=>{if(busy){$('persona').value=visiblePersona;return;}cl
   async function carregar(){try{const d=await req('/conexao/preferencias');check.checked=!!d.acompanhar;status.textContent='';}catch(e){status.textContent='Entre na conta para configurar.';}}
   check.addEventListener('change',async()=>{try{await req('/conexao/preferencias','POST',{acompanhar:check.checked});status.textContent='Preferência salva.';}catch(e){check.checked=!check.checked;status.textContent=t('error');}});
   limpar.addEventListener('click',async()=>{if(!confirm('Apagar o acompanhamento de bem-estar?'))return;try{await req('/conexao/limpar','POST',{confirmar:true});status.textContent='Acompanhamento apagado.';}catch(e){status.textContent=t('error');}});
+  window.addEventListener("conexao-atualizada",carregar);
   setTimeout(carregar,500);
 })();
 </script>

@@ -44,3 +44,21 @@ def test_open_vocabulary(tmp_path, monkeypatch):
     assert resolve(MemoriaLongoPrazo(path),1,'Qual meu instrumento?') == 'Instrumento: piano.'
     assert resolve(m,1,'Quem é violino?') is None
     assert 'instrumento' in resolve(m,1,'Quem é piano?')
+
+
+def test_real_conversation_pet_name_and_pronoun(tmp_path, monkeypatch):
+    from app.services.personal_facts import contextualize_pet
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    path = tmp_path/'natural.db'
+    m = MemoriaLongoPrazo(path)
+    history = [{'role':'user','content':'e que pode dizer sobre o meu cachorro?'},
+               {'role':'assistant','content':'Não sei.'},
+               {'role':'user','content':'qual o nome dele?'}]
+    correction = 'Então o que eu percebi é que eu já falei várias vezes o nome dele e você não guardou então o nome dele é Pitu você tem que guardar o nome dele'
+    assert resolve(m, 10, contextualize_pet(correction, history)) == 'Registrei: seu cachorro se chama Pitu.'
+    refreshed = MemoriaLongoPrazo(path)
+    assert resolve(refreshed,10,contextualize_pet('Qual o nome dele?',history)) == 'Seu cachorro se chama Pitu.'
+    assert 'Pitu' in resolve(refreshed,10,'me diz o que você sabe de mim?')
+    assert 'Não encontrei' in resolve(refreshed,11,'Qual o nome do meu cachorro?')
+    assert contextualize_pet('nome dele é Pitu',[]) == 'nome dele é Pitu'
+    assert resolve(refreshed,11,'nome dele é Pitu') is None

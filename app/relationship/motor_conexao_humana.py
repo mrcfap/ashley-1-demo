@@ -5,6 +5,8 @@ sem guardar o texto íntimo, e isolada por usuário. Sem ações externas autôn
 """
 import re
 import sqlite3
+import os
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,16 +16,34 @@ class MotorConexaoHumana:
     def __init__(self, db_path):
         self.db_path = str(db_path)
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        with self._conexao() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS conexao_preferencias (
-                user_id INTEGER PRIMARY KEY, acompanhar INTEGER NOT NULL DEFAULT 0,
+        if not os.getenv("DATABASE_URL"):
+            with self._conexao() as db:
+                self._preparar(db)
+
+    @staticmethod
+    def _preparar(db):
+        db.execute("""CREATE TABLE IF NOT EXISTS conexao_preferencias (
+                user_id BIGINT PRIMARY KEY, acompanhar INTEGER NOT NULL DEFAULT 0,
                 atualizado_em TEXT NOT NULL)""")
-            db.execute("""CREATE TABLE IF NOT EXISTS conexao_acompanhamento (
-                user_id INTEGER PRIMARY KEY, tema TEXT NOT NULL,
+        db.execute("""CREATE TABLE IF NOT EXISTS conexao_acompanhamento (
+                user_id BIGINT PRIMARY KEY, tema TEXT NOT NULL,
                 criado_em TEXT NOT NULL)""")
 
     @contextmanager
     def _conexao(self):
+        if os.getenv("DATABASE_URL"):
+            # Remote continuity; no implicit migration of local consent.
+            import psycopg
+            with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=10) as conn:
+                conn.execute("CREATE SCHEMA IF NOT EXISTS ashley_private")
+                conn.execute("SET LOCAL search_path TO ashley_private")
+                class Adapter:
+                    def execute(self, sql, params=()):
+                        return conn.execute(sql.replace("?", "%s"), params)
+                db = Adapter()
+                self._preparar(db)
+                yield db
+            return
         # sqlite3.Connection.__exit__ faz commit/rollback, mas NÃO fecha o handle.
         # Fechar explicitamente evita WinError 32 ao remover bancos temporários.
         db = sqlite3.connect(self.db_path, timeout=10)
@@ -47,6 +67,8 @@ class MotorConexaoHumana:
                 atualizado_em=excluded.atualizado_em""", (user_id, int(bool(acompanhar)), self._agora()))
             if not acompanhar:
                 db.execute('DELETE FROM conexao_acompanhamento WHERE user_id=?', (user_id,))
+        if self.consentimento(user_id) != bool(acompanhar):
+            raise RuntimeError("Não foi possível confirmar a preferência.")
         return {'acompanhar': bool(acompanhar)}
 
     @staticmethod
@@ -99,7 +121,14 @@ class MotorConexaoHumana:
 
     def instrucoes(self, mensagem, user_id, menor=False, persona='Ashley'):
         sinais = self.avaliar(mensagem, menor=menor)
-        tema = self.acompanhamento(user_id, menor=menor)
+        try:
+            autorizado = not menor and self.consentimento(user_id)
+            tema = self.acompanhamento(user_id, menor=menor) if autorizado else None
+        except Exception:
+            import logging
+            logging.getLogger("ashley.chat").warning("Bem-estar: banco indisponível; sem acompanhamento.")
+            autorizado, tema = False, None
+        sinais["consentimento_confirmado"] = autorizado
         texto = f"""MOTOR DE CONEXÃO HUMANA E AUTONOMIA RELACIONAL — {persona}:
 - Seja calorosa(o), presente e respeitosa(o), sem alegar sentimentos humanos ou consciência.
 - Escute o que a pessoa realmente disse. Faça no máximo uma pergunta útil quando couber.
@@ -109,10 +138,37 @@ class MotorConexaoHumana:
 - Não incentive dependência, exclusividade afetiva, isolamento, segredo ou afastamento de pessoas reais.
 - Não diagnostique emoções ou transtornos; os sinais de linguagem são hipóteses frágeis.
 - Não invente lembranças, promessas de contato futuro nem ações que não executou.
+- A função de bem-estar armazena somente um tema genérico após sinais de sofrimento e consentimento; não guarda métricas, relatos íntimos, humor positivo ou diagnósticos. Não prometa que gravou um relato, nem que fará contato futuro. A preferência é alterada somente por comando explícito ou interface.
 - Para menores, linguagem apropriada, proteção reforçada e incentivo a adultos de confiança.
 - Se houver perigo imediato, priorize segurança, ajuda humana e serviços locais de emergência.
 - Evite repetir avisos mecânicos ou transformar toda conversa em aconselhamento.
 SINAL NÃO DIAGNÓSTICO: {sinais['categoria']}."""
+        texto += '\nCONSENTIMENTO VERIFICADO: ' + ('ativo' if autorizado else 'inativo ou não verificável') + '.'
         if tema:
             texto += '\nACOMPANHAMENTO AUTORIZADO: existe tema genérico de bem-estar. Se natural, pergunte se a pessoa deseja retomar, sem afirmar saber detalhes.'
         return texto, sinais
+
+def responder_consentimento(motor_factory, uid, message, minor=False):
+    t = " ".join(re.findall(r"[a-z0-9]+", "".join(c for c in
+        unicodedata.normalize("NFKD", message.casefold()) if not unicodedata.combining(c))))
+    if not ("bem estar" in t or "acompanhamento" in t):
+        return None
+    enable = bool(re.fullmatch(r"(?:eu )?(?:autorizo|permito|ative|ativar|quero ativar|concordo com) (?:o )?acompanhamento (?:de )?bem estar(?: entre conversas)?", t))
+    disable = bool(re.fullmatch(r"(?:eu )?(?:desative|desativar|revogo|cancele|nao autorizo) (?:o )?acompanhamento (?:de )?bem estar(?: entre conversas)?", t))
+    info = bool(re.search(r"(?:me fale sobre|como funciona|qual|esta ativad|comece o teste|quero.*teste|ja autorizei|permissao)", t))
+    if not (enable or disable or info):
+        return None
+    try:
+        motor = motor_factory()
+        if enable and minor:
+            return "O acompanhamento persistente está desativado para menores."
+        if enable or disable:
+            motor.definir_consentimento(uid, enable)
+        active = not minor and motor.consentimento(uid)
+        result = "A preferência de acompanhamento de bem-estar está " + ("ativada" if active else "desativada") + ", conforme consulta ao banco."
+        return result + (" Guardo somente um tema genérico de bem-estar quando há sinais de sofrimento; não registro seu relato íntimo, métricas ou humor positivo. Você pode desativar ou limpar na interface."
+                         if active else " Para ativar voluntariamente, use a opção da interface ou diga 'Autorizo o acompanhamento de bem-estar'.")
+    except Exception:
+        import logging
+        logging.getLogger("ashley.chat").exception("Falha ao verificar consentimento de bem-estar")
+        return "Não consegui verificar a preferência no banco. Não posso confirmar que foi salva."
