@@ -1202,6 +1202,12 @@ async def analisar_arquivo(
         security = await asyncio.to_thread(inspect_file, destino, nome, require_av=os.getenv('ASHLEY_REQUIRE_AV', '0') == '1')
         if not security['permitido_para_analise']:
             raise HTTPException(415, {'mensagem': 'Arquivo bloqueado pela política de segurança.', 'seguranca': security})
+        from app.services.image_workflow import IMAGE_TYPES, MIME_TYPES, MAX_IMAGE_BYTES
+        if destino.suffix.lower() in IMAGE_TYPES or arquivo.content_type in MIME_TYPES:
+            if total > MAX_IMAGE_BYTES:
+                raise HTTPException(413, "Imagem acima de 10 MB.")
+            return await _processar_foto(uid, nome, destino.read_bytes(), prompt, total)
+
         from app.services.arquivos_universais import extract_any
         from pypdf.errors import PdfReadError
 
@@ -1351,6 +1357,53 @@ async def gerar_imagem(data: ImagemInput):
     _validar_pedido_midia(data.prompt)
     arquivo, model = await gemini.gerar_imagem(data.prompt, aspect_ratio=data.aspect_ratio)
     return await _publicar_midia(data, "imagem_gerada", arquivo, model)
+
+
+async def _processar_foto(uid, nome, raw, prompt, total):
+    from app.services.image_workflow import image_intent, normalize_image
+    if len(prompt) > 4000:
+        raise HTTPException(422, "A descrição deve ter até 4000 caracteres.")
+    prompt = prompt.strip() or "Analise a fotografia e descreva o que está visível."
+    _validar_pedido_midia(prompt)
+    pixels, mime = await asyncio.to_thread(normalize_image, raw)
+    editar = image_intent(prompt) == "editar"
+    result, model = await gemini.processar_foto(pixels, mime, prompt, editar=editar)
+    if editar:
+        data = ImagemInput(user_id=uid, prompt=prompt)
+        return {**await _publicar_midia(data, "imagem_editada", result, model),
+                "status": "editado", "acao": "editar", "original": nome}
+    await _registrar_evento_midia(uid, "imagem_analisada", nome, "Fotografia analisada.")
+    return {"sucesso": True, "status": "analisado", "acao": "analisar", "arquivo": nome,
+            "mime_type": mime, "bytes": total, "model": model, "analise": result}
+
+
+@app.post("/imagem/processar")
+async def processar_imagem(request: Request, arquivo: UploadFile = File(...),
+                           prompt: str = Form(""), user_id: Optional[int] = Form(None)):
+    from app.services.image_workflow import MAX_IMAGE_BYTES, IMAGE_TYPES
+    from app.nextgen.engines import SentinelV83
+    from app.services.upload_security import inspect_file
+    uid = request.state.account["user_id"]
+    if user_id is not None and user_id != uid:
+        raise HTTPException(403, "user_id não corresponde à sessão autenticada.")
+    nome = arquivo.filename or "foto.jpg"
+    try:
+        raw = await arquivo.read(MAX_IMAGE_BYTES + 1)
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise HTTPException(413, "Imagem acima de 10 MB.")
+        if Path(nome).suffix.lower() not in IMAGE_TYPES or not SentinelV83().inspect_upload(nome, len(raw), raw[:16])["allowed"]:
+            raise HTTPException(415, "Envie uma imagem PNG, JPEG ou WebP.")
+        destino = UPLOADS / f"{uuid.uuid4().hex}_{nome}"
+        try:
+            destino.write_bytes(raw)
+            security = await asyncio.to_thread(inspect_file, destino, nome, require_av=os.getenv("ASHLEY_REQUIRE_AV", "0") == "1")
+            if not security["permitido_para_analise"]:
+                raise HTTPException(415, "Imagem rejeitada pela política de segurança.")
+            return await _processar_foto(uid, nome, raw, prompt, len(raw))
+        finally:
+            destino.unlink(missing_ok=True)
+    finally:
+        await arquivo.close()
 
 
 @app.post("/video/gerar")

@@ -218,6 +218,19 @@
 <label id="modalLabel">Descrição</label>
 <textarea id="modalPrompt" data-t-placeholder="describe" placeholder="Descreva o que deseja..."></textarea>
 <div id="extraFields"></div>
+<div id="imageTools" hidden>
+ <p>Envie uma fotografia ou tire uma foto para analisar ou editar. Sem foto, descreva a imagem que deseja criar.</p>
+ <div style="display:flex;flex-wrap:wrap;gap:8px">
+  <button class="btn" id="imageUpload" type="button">📎 Enviar imagem</button>
+  <button class="btn" id="imageCamera" type="button">📷 Tirar foto</button>
+  <button class="btn" id="imageReuse" type="button" hidden>Usar última imagem</button>
+  <button class="btn" id="imageRemove" type="button" hidden>Remover imagem</button>
+ </div>
+ <input id="imageFile" type="file" accept="image/png,image/jpeg,image/webp" hidden style="display:none">
+ <video id="imageCameraVideo" autoplay playsinline muted hidden style="width:100%;max-height:200px"></video>
+ <img id="imageSourcePreview" alt="Fotografia de referência" hidden style="max-width:100%;max-height:180px;object-fit:contain;margin-top:8px">
+ <p id="imageSourceStatus" role="status"></p>
+</div>
 <div class="modal-actions"><button class="btn" id="musicMic" type="button" hidden>🎙 Pedir por voz</button><button class="btn" id="cancelModal" data-t="close">Cancelar</button><button class="btn primary" id="runModal" data-t="run">Executar</button></div>
 </div></div>
 
@@ -360,6 +373,65 @@ const personaMessages={Ashley:[],Ashen:[],Dupla:[]};
 let dualMode=false, dualSession=null, dualContext=[];
 const conversationKey=()=>dualMode?'Dupla':visiblePersona;
 const attachmentStatus={};
+const visualContext={}; // In-memory for this conversation only; never stored across accounts.
+let modalPhoto=null, modalPhotoUrl=null, modalCameraStream=null, modalCameraVersion=0;
+function isPhoto(file){return !!file&&(/\.(?:png|jpe?g|webp)$/i.test(file.name)||/^image\/(?:png|jpeg|webp)$/.test(file.type))}
+function visualReference(message){
+ const n=message.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+ return /\b(?:essa|esta|aquela|ultima|anterior|original|enviada|anexada)\s+(?:imagem|foto|fotografia)\b|\b(?:imagem|foto|fotografia)\s+(?:original|enviada|anexada|anterior|que enviei)\b|\b(?:o que|oque) (?:voce )?acha d[ae] (?:imagem|foto|fotografia)\b|\b(?:melhore|edite|analise|descreva|retoque|corrija|avalie|refaca)\s+(?:(?:a|essa|esta)\s+)?(?:imagem|foto|fotografia|isso)\b|\b(?:troque|mude|remova|altere|clareie|escureca|retire|ajuste)\b.*\b(?:fundo|luz|iluminacao|foto|imagem|cor|roupa)\b/.test(n);
+}
+function contextPhoto(message){
+ const context=visualContext[conversationKey()];
+ return /\boriginal\b/i.test(message)?context?.original:context?.latest;
+}
+function rememberPhoto(key,file,original=file){visualContext[key]={original,latest:file}}
+function stopModalCamera(){
+ modalCameraVersion++;
+ modalCameraStream?.getTracks().forEach(track=>track.stop());modalCameraStream=null;
+ $('imageCameraVideo').srcObject=null;$('imageCameraVideo').hidden=true;
+ $('imageCamera').textContent='📷 Tirar foto';
+}
+function setModalPhoto(file){
+ if(modalPhotoUrl)URL.revokeObjectURL(modalPhotoUrl);
+ modalPhoto=file;modalPhotoUrl=file?URL.createObjectURL(file):null;
+ $('imageSourcePreview').hidden=!file;
+ if(file)$('imageSourcePreview').src=modalPhotoUrl;else $('imageSourcePreview').removeAttribute('src');
+ $('imageRemove').hidden=!file;$('imageSourceStatus').textContent=file?file.name:'';
+}
+function closeCreationModal(){
+ stopModalCamera();setModalPhoto(null);$('imageFile').value='';$('modal').classList.remove('show');
+}
+$('imageUpload').onclick=()=>$('imageFile').click();
+$('imageFile').onchange=e=>{
+ const file=e.target.files?.[0];if(!file)return;
+ if(!isPhoto(file)||file.size>10*1024*1024){$('imageSourceStatus').textContent='Envie PNG, JPEG ou WebP de até 10 MB.';return;}
+ stopModalCamera();setModalPhoto(file);
+};
+$('imageRemove').onclick=()=>{setModalPhoto(null);$('imageFile').value=''};
+$('imageReuse').onclick=()=>{const photo=contextPhoto($('modalPrompt').value);if(photo){stopModalCamera();setModalPhoto(photo)}};
+$('imageCamera').onclick=async()=>{
+ const video=$('imageCameraVideo');
+ if(modalCameraStream){
+  try{
+   const data=cameraFrame(video);
+   const blob=await (await fetch(data)).blob();
+   if(!$('modal').classList.contains('show')||modalMode!=='image')return;
+   setModalPhoto(new File([blob],'foto-camera.jpg',{type:'image/jpeg'}));stopModalCamera();
+  }catch(e){$('imageSourceStatus').textContent=e.message}
+  return;
+ }
+ const version=++modalCameraVersion;
+ try{
+  if(!navigator.mediaDevices?.getUserMedia)throw Error('Câmera indisponível neste navegador.');
+  const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false});
+  if(version!==modalCameraVersion||!$('modal').classList.contains('show')||modalMode!=='image'){stream.getTracks().forEach(t=>t.stop());return;}
+  modalCameraStream=stream;video.srcObject=stream;video.hidden=false;
+  $('imageCamera').textContent='📷 Capturar foto';
+  $('imageSourceStatus').textContent='Posicione a câmera e clique em Capturar foto.';
+ }catch(e){if(version===modalCameraVersion)$('imageSourceStatus').textContent='Não foi possível abrir a câmera. Confira a permissão do navegador.'}
+};
+window.addEventListener('pagehide',stopModalCamera);
+
 let visiblePersona='Ashley';
 let accountFirstName='', accountIsAdmin=false;
 function showAccountWelcome(profile){
@@ -388,13 +460,15 @@ function renderPersonaMessages(){
 function novaConversa(){
  if(busy)return;
  delete attachmentStatus[conversationKey()];
+ delete visualContext[conversationKey()];
+ selectedFile=null;$('fileInput').value='';renderFile();closeCreationModal();
  visionFrame=null;
  if(dualMode){
   dualSession=null;
   dualContext=[];
   personaMessages.Dupla=[];
  }else{
-  for(const item of personaMessages[visiblePersona])if(item.preview)URL.revokeObjectURL(item.preview);
+  for(const item of personaMessages[visiblePersona]){if(item.preview)URL.revokeObjectURL(item.preview);if(item.originalPreview)URL.revokeObjectURL(item.originalPreview)}
   histories[visiblePersona]=[];
   personaMessages[visiblePersona]=[];
  }
@@ -407,6 +481,7 @@ function updateDualButton(){
 }
 $('toggleDual').onclick=()=>{
  if(busy)return;
+ closeCreationModal();selectedFile=null;$('fileInput').value='';renderFile();
  stop();
  dualMode=!dualMode;
  if(dualMode&&!dualSession&&!personaMessages.Dupla.length){
@@ -496,10 +571,15 @@ function renderAttachment(container,item){
    }
   }catch(e){}
  }
+ if(item.originalPreview){
+  const label=document.createElement('p');label.textContent='Antes — fotografia original';container.appendChild(label);
+  const original=document.createElement('img');original.className='media';original.src=item.originalPreview;original.alt='Imagem original';container.appendChild(original);
+  const after=document.createElement('p');after.textContent='Depois — imagem editada';container.appendChild(after);
+ }
  if(item.preview){
   const el=document.createElement(item.type==='image'?'img':item.type==='music'?'audio':'video');
   el.className='media';el.src=item.preview;
-  if(item.type==='image')el.alt='Imagem gerada pela Axyntora';else{el.controls=true;el.playsInline=true}
+  if(item.type==='image')el.alt=item.originalPreview?'Imagem editada pela Axyntora':item.files?.length?'Imagem gerada pela Axyntora':'Fotografia analisada';else{el.controls=true;el.playsInline=true}
   container.appendChild(el);
  }
  for(const file of item.files||[]){
@@ -888,6 +968,26 @@ async function runCreation(mode,prompt,options={}){
    addArtifact(typeof d.resultado==='string'?d.resultado:JSON.stringify(d.resultado||d,null,2),persona,{});
    return;
   }
+  if(mode==='image'&&options.source){
+   const source=options.source;
+   const old=visualContext[persona];
+   const original=old&&(source===old.latest||source===old.original)?old.original:source;
+   rememberPhoto(persona,source,original);
+   setState('Analisando ou editando imagem');
+   const fd=new FormData();fd.append('arquivo',source);fd.append('prompt',prompt);fd.append('user_id',String(USER_ID));
+   const d=await jsonFetch('/imagem/processar',{method:'POST',body:fd});
+   if(d.acao==='analisar'){
+    addArtifact(answerOf(d),persona,{type:'image',preview:URL.createObjectURL(source)});
+    if(persona===conversationKey())void speak(answerOf(d));
+   }else if(d.acao==='editar'){
+    const url=urlOf(d), blob=await fetchArtifact(url), preview=URL.createObjectURL(blob);
+    addArtifact('Imagem editada a partir da fotografia enviada.',persona,{type:'image',preview,originalPreview:URL.createObjectURL(source),files:[{label:'Baixar arquivo',url,name:d.arquivo}]});
+    rememberPhoto(persona,new File([blob],d.arquivo,{type:blob.type}),original);
+   }else throw Error('Resultado visual inválido.');
+   if(selectedFile===source){selectedFile=null;$('fileInput').value='';renderFile()}
+   return;
+  }
+  if(mode==='image'&&visualReference(prompt))throw Error('Envie uma imagem ou utilize a última foto para analisar ou editar.');
   const route={image:'/imagem/gerar',video:'/video/tarefas',music:'/musica/gerar'}[mode];
   let d=await postJSON(route,{prompt,...options});
   if(d.status_url){
@@ -901,7 +1001,9 @@ async function runCreation(mode,prompt,options={}){
    if(d.estado!=='concluida')throw Error('Tempo de acompanhamento excedido.');
   }
   const url=urlOf(d);
-  const preview=URL.createObjectURL(await fetchArtifact(url));
+  const mediaBlob=await fetchArtifact(url);
+  const preview=URL.createObjectURL(mediaBlob);
+  if(mode==='image')rememberPhoto(persona,new File([mediaBlob],d.arquivo,{type:mediaBlob.type}));
   addArtifact({image:'Imagem gerada.',video:'Vídeo gerado.',music:'Música gerada.'}[mode],persona,{
    type:mode,preview,files:[{label:'Baixar arquivo',url,name:d.arquivo}]
   });
@@ -921,6 +1023,11 @@ $('form').onsubmit=async e=>{
  if(msg)add(msg,'user');
  if(selectedFile)add(`📎 ${selectedFile.name}`,'user');
  $('message').value='';
+ if(!dualMode&&(!mode||mode==='image')&&(isPhoto(selectedFile)||(!selectedFile&&visualReference(msg)&&(!visionStream||!pedidoVisual(msg)||/enviad|anexad|original|anterior|ultima/i.test(msg))))){
+  const source=isPhoto(selectedFile)?selectedFile:contextPhoto(msg);
+  if(!source){add('Envie a imagem ou tire uma foto para que eu possa analisá-la ou editá-la.','system');return;}
+  await runCreation('image',msg||'Analise a fotografia.',{source});return;
+ }
  if(!dualMode&&mode&&(!selectedFile||mode==='document')){await runCreation(mode,msg);return}
  busy=true;$('send').disabled=true;setState(selectedFile?'Analisando':'Pensando');
  try{
@@ -956,6 +1063,10 @@ const musicUI=createAshleyMusic({
 
 function openModal(mode){
  if(busy)return;
+ if(dualMode&&mode==='image'){add('Volte à conversa individual para trabalhar com fotografias.','system');return;}
+ stopModalCamera();setModalPhoto(null);$('imageFile').value='';
+ $('imageTools').hidden=mode!=='image';$('imageReuse').hidden=!contextPhoto('');
+ if(mode==='image'&&isPhoto(selectedFile))setModalPhoto(selectedFile);
  modalMode=mode;$('modalPrompt').value='';$('extraFields').innerHTML='';
  $('musicMic').hidden=mode!=='listen'||!rec;
  $('runModal').textContent=mode==='listen'?'Ouvir':t('run');
@@ -1135,6 +1246,7 @@ async function captureVision(question='',fresh=false,automatic=false){
    (visionSource[analysis.rota]||'Análise')+' concluída.',warning,face,missingTurn,
   ].filter(Boolean).join(' '):text);
   if(automatic)return;
+  if(!dupla&&visionFrame){const frameBlob=await (await fetch(visionFrame)).blob();if(stream===visionStream&&conversation===conversationKey())rememberPhoto(conversation,new File([frameBlob],'foto-camera.jpg',{type:'image/jpeg'}));}
   if(turns.length){
    const spokenTurns=turns.map(turn=>({...turn,text:humanizeVisionDescription(turn.text,firstName)}));
    for(const turn of spokenTurns)add(turn.agent+': '+turn.text);
@@ -1357,15 +1469,23 @@ window.addEventListener('pagehide',stopVision);
 
 $('imageBtn').onclick=()=>openModal('image');$('videoBtn').onclick=()=>openModal('video');$('musicBtn').onclick=()=>openModal('music');$('webBtn').onclick=()=>openModal('web');
 $('listenMusicBtn').onclick=()=>openModal('listen');
-$('cancelModal').onclick=()=>$('modal').classList.remove('show');
-$('modal').onclick=e=>{if(e.target===$('modal'))$('modal').classList.remove('show')};
+$('cancelModal').onclick=closeCreationModal;
+$('modal').onclick=e=>{if(e.target===$('modal'))closeCreationModal()};
 
 $('runModal').onclick=async()=>{
- const prompt=$('modalPrompt').value.trim();if(!prompt||busy)return;
+ let prompt=$('modalPrompt').value.trim();if(busy)return;
  const options={};
+ if(modalMode==='image'){
+  options.source=modalPhoto||(visualReference(prompt)?contextPhoto(prompt):null);
+  if(!prompt&&options.source)prompt='Analise a fotografia.';
+  if(!prompt)return;
+  if(!options.source&&visualReference(prompt)){$('imageSourceStatus').textContent='Envie ou capture a fotografia original primeiro.';return;}
+  if(!options.source)delete options.source;
+ }else if(!prompt)return;
  if(modalMode==='image'||modalMode==='video')options.aspect_ratio=$('aspect').value;
  if(modalMode==='video')options.resolution=$('resolution').value;
- $('modal').classList.remove('show');add(prompt,'user');
+ closeCreationModal();add(prompt,'user');
+ if(options.source)add('📎 '+options.source.name,'user');
  if(modalMode==='listen'){
   busy=true;$('send').disabled=true;setState('Buscando música');stop();
   try{
@@ -1473,7 +1593,7 @@ $('newConversation').addEventListener('click',disableContinuousVoice);
 $('persona').addEventListener('change',()=>{if(continuousVoiceEnabled)scheduleContinuousListen()});
 $('portrait').onerror=()=>add('Retrato não encontrado. Confira /static/ashley_nova.png e /static/ashen.png.','system');
 $('newConversation').onclick=()=>{stop();novaConversa()};
-$('persona').onchange=()=>{stop();const p=$('persona').value;visiblePersona=p;updateDualButton();renderPersonaMessages();$('portrait').src=p==='Ashen'?'/static/ashen.png':'/static/ashley_nova.png';$('portrait').alt='Retrato de '+p;loadFace();digitalAvatarSwitch(p);$('avatarName').textContent=p.toUpperCase();$('title').textContent='Axyntora';};
+$('persona').onchange=()=>{if(busy){$('persona').value=visiblePersona;return;}closeCreationModal();selectedFile=null;$('fileInput').value='';renderFile();stop();const p=$('persona').value;visiblePersona=p;updateDualButton();renderPersonaMessages();$('portrait').src=p==='Ashen'?'/static/ashen.png':'/static/ashley_nova.png';$('portrait').alt='Retrato de '+p;loadFace();digitalAvatarSwitch(p);$('avatarName').textContent=p.toUpperCase();$('title').textContent='Axyntora';};
 </script>
 
 <script>
