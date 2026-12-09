@@ -44,3 +44,38 @@ async def cloudflare_image(prompt):
         raise HTTPException(429 if exc.response.status_code == 429 else 502, "Cloudflare indisponível.") from None
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         raise HTTPException(502, "Cloudflare não retornou imagem válida.") from None
+
+
+async def agnes_video(prompt, aspect_ratio="16:9"):
+    import asyncio
+    key = os.getenv("AGNES_API_KEY")
+    if not key or os.getenv("AGNES_FREE_VIDEO_CONFIRMED") != "1":
+        raise HTTPException(503, "Confirme a promoção gratuita Agnes antes de gerar vídeo.")
+    model = "agnes-video-2.5-flash"
+    base = "https://apihub.agnes-ai.com"
+    headers = {"Authorization": "Bearer " + key}
+    try:
+        async with asyncio.timeout(600):
+            async with httpx.AsyncClient(timeout=30) as client:
+                response = await client.post(base + "/v1/videos", headers=headers, json={"model": model, "prompt": prompt, "mode": "text", "seconds": "4", "size": "720P", "aspect_ratio": aspect_ratio, "n": 1})
+                response.raise_for_status()
+                video_id = response.json()["video_id"]
+                while True:
+                    await asyncio.sleep(10)
+                    response = await client.get(base + "/agnesapi", headers=headers, params={"video_id": video_id, "model_name": model})
+                    response.raise_for_status()
+                    result = response.json()
+                    if result.get("status") == "failed":
+                        raise ValueError("generation failed")
+                    if result.get("status") == "completed":
+                        url = result["url"]
+                        if not url.startswith("https://"):
+                            raise ValueError("invalid URL")
+                        video = await client.get(url)
+                        video.raise_for_status()
+                        raw = video.content
+                        if len(raw) < 12 or raw[4:8] != b"ftyp":
+                            raise ValueError("invalid MP4")
+                        return raw, model
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, TimeoutError):
+        raise HTTPException(502, "Agnes não retornou vídeo válido.") from None
