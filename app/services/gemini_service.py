@@ -84,6 +84,9 @@ class GeminiService:
 
     async def chat_com_fallback(self, system, message, history, *, budget_seconds=None):
         """Tenta cada modelo uma vez; reporta limites sem expor credenciais."""
+        if os.getenv("ASHLEY_CLOUD_CHAT", "").lower() == "groq":
+            from app.services.cloud_providers import groq_chat
+            return await groq_chat(system, message, history, timeout=min(25, budget_seconds) if budget_seconds is not None else 25)
         texto_historico = "\n".join(
             f'{x.get("role", "user")}: {x.get("content", "")[:3000]}'
             for x in history[-12:]
@@ -199,6 +202,10 @@ class GeminiService:
         return destino
 
     async def gerar_imagem(self, prompt: str, aspect_ratio="1:1"):
+        if os.getenv("ASHLEY_CLOUD_IMAGE", "").lower() == "cloudflare" and aspect_ratio == "1:1":
+            from app.services.cloud_providers import cloudflare_image
+            raw, suffix, model = await cloudflare_image(prompt)
+            return self._save_media(raw, suffix), model
         client = self._client()
         ultimo = None
         try:
