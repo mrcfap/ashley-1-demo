@@ -21,6 +21,8 @@ async def pesquisar_no_chat(ferramentas, mensagem):
         resultado = await asyncio.wait_for(ferramentas.pesquisar_web(consulta), timeout=20)
     except asyncio.TimeoutError:
         causa = "A pesquisa excedeu o tempo de espera."
+    except Exception:
+        causa = "A pesquisa externa está temporariamente indisponível."
     else:
         causa = ("A ferramenta não retornou resultados utilizáveis."
                  if not resultado.sucesso else "Não encontrei trechos com link na fonte solicitada." if dominio

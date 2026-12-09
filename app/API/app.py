@@ -645,6 +645,34 @@ async def chat(data: ChatInput, request: Request):
         from app.architecture_diagnostics import resposta_para_chat
         return {"answer": resposta_para_chat(), "persona": persona, "language": "pt-BR",
                 "user_id": data.user_id, "model": "inventario-local-estatico"}
+    if idioma in ("pt-BR", "auto"):
+        from app.services.pesquisa_chat import PEDIDO_WEB, pesquisar_no_chat
+        from app.services.informacao_atual import classificar, responder_atual
+        consulta_atual = classificar(data.message, data.history)
+        busca_explicita = PEDIDO_WEB.search(data.message)
+        # A consulta oficial solicitada explicitamente conserva o filtro de domínio.
+        busca_bcb_explicita = busca_explicita and re.search(r"banco central do brasil", data.message, re.I)
+        if consulta_atual or busca_explicita:
+            if account["age_group"] != "adult":
+                return {"answer": "A consulta externa não está habilitada para esta conta.",
+                        "persona": persona, "language": "pt-BR", "user_id": data.user_id,
+                        "model": "pesquisa-web", "web_used": False, "web_success": False}
+            progress("Consultando fontes externas")
+            # Preserve a integração existente para pesquisa explícita. O motor atual
+            # usa a ferramenta diretamente, sem carregar memória ou todo o orquestrador.
+            if consulta_atual and not busca_bcb_explicita:
+                from app.tools.ferramentas import FerramentasAshley
+                resultado_pesquisa = await responder_atual(FerramentasAshley(), consulta_atual)
+                model = "informacao-atual"
+            else:
+                resultado_pesquisa = await pesquisar_no_chat(orquestrador(data.user_id).ferramentas, data.message)
+                model = "pesquisa-web"
+            logger_chat.warning("CHAT pesquisa model=%s categoria=%s status=%s resultados=%s",
+                                model, resultado_pesquisa.get("current_category", "explicit"),
+                                resultado_pesquisa.get("current_status", "index"),
+                                resultado_pesquisa["web_results"])
+            return {**resultado_pesquisa, "persona": persona, "language": "pt-BR",
+                    "user_id": data.user_id, "model": model}
     perfil_usuario = ashley_auth.profile(data.user_id)
     nome_cadastrado = str(perfil_usuario.get('full_name') or '').strip()[:120]
     if idioma in ("pt-BR", "auto"):
@@ -697,14 +725,6 @@ async def chat(data: ChatInput, request: Request):
                 if acompanhamento is not None:
                     return {"answer": acompanhamento, "persona": persona, "language": "pt-BR",
                             "user_id": data.user_id, "model": "casos-v4-v5"}
-    from app.services.pesquisa_chat import PEDIDO_WEB, pesquisar_no_chat
-    if idioma in ("pt-BR", "auto") and PEDIDO_WEB.search(data.message):
-        if perfil_usuario["age_group"] == "adult":
-            resultado_pesquisa = await pesquisar_no_chat(oq.ferramentas, data.message)
-            logger_chat.info("CHAT pesquisa explicita sucesso=%s resultados=%s",
-                             resultado_pesquisa["web_success"], resultado_pesquisa["web_results"])
-            return {**resultado_pesquisa, "persona": persona, "language": "pt-BR",
-                    "user_id": data.user_id, "model": "pesquisa-web"}
     reconhecimento_visual_recente = estado_visual_sessao.obter(data.user_id)
     progress("Preparando contexto e memória")
     inicio_chat = time.monotonic()
@@ -870,6 +890,11 @@ sem impor um formato de auditoria a uma conversa comum.
 Responda prioritariamente em português brasileiro, EXCETO quando o usuário pedir explicitamente outro idioma.\nQuando pedirem mandarim, responda diretamente em chinês mandarim, sem planejamento em inglês nem tradução não solicitada.
 Seja natural, clara, cordial e direta. Não finja ser humana.
 Não invente memórias, pesquisas, arquivos, imagens, vídeos ou ações.
+Não afirme placares, cotações, notícias ou dados em tempo real sem evidência atual.
+Trechos de um índice de busca podem estar desatualizados e não comprovam placar ao vivo.
+Não sugira que uma partida é simulada, privada ou inexistente apenas por falha de pesquisa.
+Nunca prometa monitoramento em segundo plano, notificação automática ou aviso futuro sem uma tarefa realmente registrada.
+Em perguntas objetivas, responda diretamente; não acrescente fatos pessoais irrelevantes.
 Use resultados reais de ferramentas quando existirem.
 Só confirme gravação de pendências, leitura de anexos ou execução de testes com retorno do serviço correspondente. Uma autorização recebida não confirma execução.
 A mensagem atual do usuário prevalece sobre memória antiga conflitante.

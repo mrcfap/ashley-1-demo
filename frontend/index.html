@@ -564,6 +564,18 @@ function add(text,role='assistant'){
  const d=document.createElement('div'); d.className='message '+role; d.textContent=text; $('messages').appendChild(d); personaMessages[conversationKey()].push({text:String(text),role}); scroll(); return d;
 }
 function renderAttachment(container,item){
+ if(Array.isArray(item.webSources)&&item.webSources.length){
+  const label=document.createElement('p');label.textContent='Fontes consultadas';container.appendChild(label);
+  for(const source of item.webSources.slice(0,6)){
+   try{
+    const url=new URL(source.url);
+    if(!['https:','http:'].includes(url.protocol)||url.username||url.password)continue;
+    const a=document.createElement('a');a.className='action';a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';
+    a.textContent=String(source.titulo||url.hostname).slice(0,180)+(source.kind==='search_index'?' (índice de busca)':'');
+    container.appendChild(a);
+   }catch(e){}
+  }
+ }
  if(item.youtube_url){
   try{
    const url=new URL(item.youtube_url);
@@ -901,6 +913,13 @@ async function chat(msg,{playMusic=false}={}){
   addArtifact(answerOf(data),p,{youtube_url:data.youtube_url});return;
  }
  if(data.music_action&&await musicUI.respond(data))return;
+ if(data.web_used){
+  const ans=answerOf(data);
+  addArtifact(ans,p,{webSources:Array.isArray(data.web_sources)?data.web_sources:[]});
+  histories[p].push({role:'user',content:msg},{role:'assistant',content:ans});histories[p]=histories[p].slice(-16);
+  if(p===visiblePersona&&language===i18n.language)void speak(data.speech_text||ans,false,data.language||language);
+  return;
+ }
  const ans=answerOf(data); if(p!==visiblePersona){personaMessages[p].push({text:ans,role:'assistant'})}else add(ans); histories[p].push({role:'user',content:msg},{role:'assistant',content:ans}); histories[p]=histories[p].slice(-16); if(p===visiblePersona&&language===i18n.language)speak(ans,false,data.language||language);
 }
 

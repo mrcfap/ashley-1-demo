@@ -107,3 +107,34 @@ class FerramentasAshley:
                 ferramenta="ddgs_web",
                 consulta=consulta
             )
+    async def pesquisar_web_atual(self, consulta: str, limite: int = 6):
+        """Busca regional recente, sem chaves; fallback sem filtro se índice vazio.
+
+        Resultados são trechos do índice, não leitura da página nem dados em tempo real.
+        Não altera a busca compartilhada usada por música e outros módulos.
+        """
+        consulta = (consulta or "").strip()
+        if not consulta or DDGS is None:
+            return ResultadoFerramenta(False, [], "Busca indisponível.", "ddgs_atual", consulta)
+        limite = max(1, min(limite, 10))
+
+        def buscar():
+            client = DDGS(timeout=5)
+            for filtro in ({"timelimit": "w"}, {}):
+                try:
+                    rows = client.text(consulta, max_results=limite, region="br-pt", **filtro)
+                    if rows:
+                        return rows
+                except Exception:
+                    continue
+            return []
+
+        try:
+            rows = await asyncio.to_thread(buscar)
+            dados = [{"titulo": row.get("title", ""), "url": row.get("href", row.get("url", "")),
+                      "conteudo": row.get("body", ""), "data": row.get("date", "")}
+                     for row in rows if isinstance(row, dict)]
+            return ResultadoFerramenta(bool(dados), dados, "" if dados else "Sem resultados.",
+                                       "ddgs_atual", consulta)
+        except Exception:
+            return ResultadoFerramenta(False, [], "Falha temporária de pesquisa.", "ddgs_atual", consulta)
