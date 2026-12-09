@@ -18,6 +18,7 @@ def video_service(tmp_path, monkeypatch):
     client = Mock()
     client.aio.aclose = AsyncMock()
     client.aio.interactions.create = AsyncMock()
+    client.aio.interactions.get = AsyncMock()
     monkeypatch.setattr(service, "_client", lambda **kwargs: client)
     return service, client
 
@@ -48,6 +49,7 @@ async def test_video_decodes_inline_mp4_and_sends_omni_parameters(video_service)
     client.aio.interactions.create.assert_awaited_once_with(
         model=OMNI_VIDEO_MODEL, input="Uma paisagem",
         response_format={"type": "video", "aspect_ratio": "9:16", "resolution": "1080p", "duration": "8s"},
+        background=True, store=True,
     )
     client.aio.aclose.assert_awaited_once()
 
@@ -79,3 +81,41 @@ async def test_video_quota_is_reported_without_provider_payload(video_service):
         await service.gerar_video("Uma paisagem")
     assert caught.value.status_code == 429
     assert "mensagem bruta" not in caught.value.detail
+
+@pytest.mark.asyncio
+async def test_video_polls_existing_job_without_resubmission(video_service, monkeypatch):
+    service, client = video_service
+    monkeypatch.setattr("app.services.gemini_service.asyncio.sleep", AsyncMock())
+    raw = b"\x00\x00\x00\x18ftypmp42offline-test"
+    client.aio.interactions.create.return_value = SimpleNamespace(id="job", status="in_progress")
+    client.aio.interactions.get.side_effect = [
+        TimeoutError(),
+        SimpleNamespace(id="job", status="in_progress"),
+        SimpleNamespace(id="job", status="completed", output_video=SimpleNamespace(data=base64.b64encode(raw).decode())),
+    ]
+    path, _ = await service.gerar_video("Bom dia")
+    assert path.read_bytes() == raw
+    assert client.aio.interactions.create.await_count == 1
+    assert client.aio.interactions.get.await_count == 3
+
+@pytest.mark.asyncio
+async def test_video_terminal_failure_no_resubmission(video_service, monkeypatch):
+    service, client = video_service
+    monkeypatch.setattr("app.services.gemini_service.asyncio.sleep", AsyncMock())
+    client.aio.interactions.create.return_value = SimpleNamespace(id="job", status="in_progress")
+    client.aio.interactions.get.return_value = SimpleNamespace(id="job", status="failed")
+    with pytest.raises(HTTPException) as caught:
+        await service.gerar_video("Bom dia")
+    assert caught.value.status_code == 502
+    assert client.aio.interactions.create.await_count == 1
+    assert not list(service.generated_dir.iterdir())
+
+@pytest.mark.asyncio
+async def test_video_submission_timeout_no_duplicate(video_service):
+    service, client = video_service
+    client.aio.interactions.create.side_effect = TimeoutError()
+    with pytest.raises(HTTPException) as caught:
+        await service.gerar_video("Bom dia")
+    assert caught.value.status_code == 504
+    assert client.aio.interactions.create.await_count == 1
+    client.aio.aclose.assert_awaited_once()

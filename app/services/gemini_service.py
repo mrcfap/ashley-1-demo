@@ -1,6 +1,7 @@
 from app.services.idioma import voz_edge
 import os
 import logging
+import httpx
 import base64
 import asyncio
 import uuid
@@ -264,8 +265,13 @@ class GeminiService:
             from app.services.cloud_providers import agnes_video
             raw, model = await agnes_video(prompt, aspect_ratio)
             return self._save_media(raw, "mp4"), model
-        timeout = max(15, int(os.getenv("VIDEO_TIMEOUT_SECONDS", "600")))
-        client = self._client(http_options=types.HttpOptions(api_version="v1beta", timeout=timeout * 1000))
+        timeout = min(1100, max(15, int(os.getenv("VIDEO_TIMEOUT_SECONDS", "1050"))))
+        poll_interval = max(1, int(os.getenv("VIDEO_POLL_SECONDS", "5")))
+        client = self._client(http_options=types.HttpOptions(api_version="v1beta", timeout=60_000,
+                                                 retry_options=types.HttpRetryOptions(attempts=1)))
+        logger = logging.getLogger(__name__)
+        started = monotonic()
+        stage = "submission"
         formato = {
             "type": "video", "aspect_ratio": aspect_ratio,
             "resolution": resolution, "duration": "8s",
@@ -277,12 +283,32 @@ class GeminiService:
                     try:
                         interaction = await client.aio.interactions.create(
                             model=model, input=prompt, response_format=formato,
+                            background=True, store=True,
                         )
                     except errors.APIError as exc:
                         ultimo = exc
                         if exc.code in (400, 403, 404, 429):
                             continue
                         raise
+                    stage = "polling"
+                    interaction_id = getattr(interaction, "id", None)
+                    logger.info("video accepted model=%s", model)
+                    while getattr(interaction, "status", None) in ("in_progress", "queued", "pending"):
+                        if not interaction_id:
+                            raise HTTPException(502, "O Google não retornou identificação da geração de vídeo.")
+                        await asyncio.sleep(poll_interval)
+                        try:
+                            interaction = await client.aio.interactions.get(interaction_id)
+                        except (errors.APIError, TimeoutError, httpx.TransportError) as exc:
+                            if isinstance(exc, (TimeoutError, httpx.TransportError)) or getattr(exc, "code", None) in (429, 500, 502, 503, 504):
+                                logger.warning("video polling temporary failure code=%s", getattr(exc, "code", "timeout"))
+                                continue
+                            raise
+                    status = getattr(interaction, "status", None)
+                    if status not in (None, "completed"):
+                        logger.warning("video terminal status=%s", status)
+                        raise HTTPException(502, "O Google encerrou a geração de vídeo sem concluir.")
+                    stage = "output"
                     video = getattr(interaction, "output_video", None)
                     dados = getattr(video, "data", None)
                     if not dados:
@@ -293,9 +319,12 @@ class GeminiService:
                         raw = b""
                     if len(raw) < 12 or raw[4:8] != b"ftyp":
                         raise HTTPException(502, "O Gemini Omni não retornou um MP4 válido.")
+                    logger.info("video completed elapsed=%.1fs", monotonic() - started)
                     return self._save_media(raw, "mp4"), model
-        except (errors.APIError, TimeoutError) as exc:
-            ultimo = exc
+        except (errors.APIError, TimeoutError, httpx.TransportError) as exc:
+            logger.warning("video failed stage=%s elapsed=%.1fs code=%s type=%s",
+                           stage, monotonic() - started, getattr(exc, "code", None), type(exc).__name__)
+            ultimo = TimeoutError() if isinstance(exc, httpx.TimeoutException) else exc
         finally:
             await client.aio.aclose()
             client.close()
