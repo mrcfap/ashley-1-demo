@@ -40,3 +40,25 @@ async def test_cloudflare_invalid_response(monkeypatch):
         with pytest.raises(HTTPException) as exc:
             await cloud_providers.cloudflare_image("teste")
     assert exc.value.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_agnes_route(tmp_path, monkeypatch):
+    monkeypatch.setenv("ASHLEY_CLOUD_VIDEO", "agnes")
+    service = GeminiService(tmp_path, tmp_path)
+    raw = b"\x00\x00\x00\x18ftypmp42"
+    with patch.object(cloud_providers, "agnes_video", new=AsyncMock(return_value=(raw, "agnes"))) as call:
+        path, model = await service.gerar_video("teste")
+        assert path.read_bytes() == raw
+        assert model == "agnes"
+        call.assert_awaited_once_with("teste", "16:9")
+
+@pytest.mark.asyncio
+async def test_agnes_blocks_unconfirmed_free_quota(monkeypatch):
+    monkeypatch.setenv("AGNES_API_KEY", "test")
+    monkeypatch.delenv("AGNES_FREE_VIDEO_CONFIRMED", raising=False)
+    with patch.object(httpx.AsyncClient, "post", new=AsyncMock()) as call:
+        with pytest.raises(HTTPException) as exc:
+            await cloud_providers.agnes_video("teste")
+        assert exc.value.status_code == 503
+        call.assert_not_called()
