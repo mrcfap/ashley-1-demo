@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -38,7 +38,7 @@ async def test_model_timeout_leaves_time_for_fallback(tmp_path, monkeypatch):
     client = SimpleNamespace(aio=SimpleNamespace(
         models=SimpleNamespace(generate_content=AsyncMock(side_effect=lambda **kw: kw["model"])),
         aclose=AsyncMock(),
-    ))
+    ), close=Mock())
     monkeypatch.setattr(service, "_client", lambda: client)
     monkeypatch.setenv("ASHLEY_MODEL_TIMEOUT_SECONDS", "25")
     now = 0.0
