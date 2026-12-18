@@ -97,6 +97,15 @@ from app.API.cognitivo_router import router as cognitivo_router
 app.include_router(cognitivo_router)
 from app.API.continuous_router import router as continuous_router
 app.include_router(continuous_router)
+from app.API.agent_operations_router import router as agent_operations_router
+app.include_router(agent_operations_router)
+from app.operations.postgres_continuous import DatabaseUnavailable
+
+@app.exception_handler(DatabaseUnavailable)
+async def continuous_db_unavailable(request: Request, exc: DatabaseUnavailable):
+    from fastapi.responses import JSONResponse
+    return JSONResponse({'detail': 'Armazenamento persistente temporariamente indisponível.'}, status_code=503)
+
 from app.API.music_router import Command as MusicCommand, handle_command as handle_music_command, router as music_router
 app.include_router(music_router)
 
@@ -449,7 +458,7 @@ def commercial_catalog(request: Request):
 @app.get("/capacidades")
 def capacidades():
     """Estados conservadores: não realiza chamadas pagas nem testes externos."""
-    rotas={getattr(r,'path',None) for r in app.routes}
+    rotas=set(app.openapi()['paths'])
     return {"produto":"Axyntora", "assistentes":["Ashley","Ashen"], "capacidades":inventario(rotas, testes_registrados()), "observacao":"Presença de módulo ou rota não garante funcionamento. Testes reais são necessários."}
 
 

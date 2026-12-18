@@ -25,6 +25,7 @@ class AnamnesisV71:
     def _connect(self):
         """Commit/rollback and always close SQLite handle (required on Windows)."""
         db = sqlite3.connect(str(self.db_path), timeout=15)
+        db.row_factory = sqlite3.Row
         try:
             with db:
                 yield db
@@ -50,7 +51,6 @@ class AnamnesisV71:
 
     def list(self, owner_id):
         with self._connect() as db:
-            db.row_factory = sqlite3.Row
             rows = db.execute('SELECT id,label,event_date,sensitivity FROM milestones WHERE owner_id=? ORDER BY created_at DESC', (str(owner_id),)).fetchall()
             return [dict(row) for row in rows]
 

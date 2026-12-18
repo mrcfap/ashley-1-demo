@@ -10,30 +10,59 @@ from app.security import auth
 from app.operations.continuous import ContinuousStore, free_fall
 router=APIRouter(prefix='/cognitivo/continuo')
 def continuous_enabled():
-    # Render não oferece persistência SQLite por padrão: requer configuração explícita.
-    default = '0' if os.getenv('RENDER') else '1'
+    persistent = bool(os.getenv('DATABASE_URL') or os.getenv('ASHLEY_CONTINUOUS_DB'))
+    default = '1' if not os.getenv('RENDER') or persistent else '0'
     return os.getenv('ASHLEY_CONTINUOUS_ENABLED', default) == '1' and (
-        not os.getenv('RENDER') or bool(os.getenv('ASHLEY_CONTINUOUS_DB'))
+        not os.getenv('RENDER') or persistent
     )
 
 @lru_cache(maxsize=4)
 def _store(path):
     return ContinuousStore(Path(path))
 
+@lru_cache(maxsize=2)
+def _postgres_store(url):
+    from app.operations.postgres_continuous import PostgresContinuousStore
+    return PostgresContinuousStore(url)
+
 def store():
     if not continuous_enabled():
         raise HTTPException(503, 'Motor contínuo desativado ou sem armazenamento persistente configurado.')
+    if os.getenv('DATABASE_URL'):
+        return _postgres_store(os.environ['DATABASE_URL'])
     return _store(os.getenv('ASHLEY_CONTINUOUS_DB') or str(Path(__file__).resolve().parents[2]/'data'/'continuous.sqlite3'))
 
 async def process_pending():
-    """Autonomia limitada: calcula simulações previamente solicitadas; nunca opera serviços externos."""
+    """Somente simulações previamente solicitadas; nenhuma ferramenta externa."""
+    log = logging.getLogger('ashley.continuous')
+    ready = False
     while True:
         try:
-            processed = await asyncio.to_thread(lambda: store().tick())
-        except Exception:
-            logging.getLogger('ashley.continuous').exception('Falha no processamento de cenário')
-            processed = False
-        await asyncio.sleep(0.25 if processed else 2)
+            backend = store()
+            if not ready:
+                if hasattr(backend, 'ping'):
+                    await asyncio.to_thread(backend.ping)
+                log.warning('CONTINUOUS_STORAGE_READY backend=%s', 'postgres' if hasattr(backend, 'ping') else 'sqlite')
+                ready = True
+            processed = await asyncio.to_thread(backend.tick)
+            await asyncio.sleep(0.25 if processed else (20 if os.getenv('RENDER') else 2))
+        except Exception as exc:
+            if ready:
+                log.warning('CONTINUOUS_STORAGE_UNAVAILABLE type=%s', type(exc).__name__)
+            else:
+                log.warning('CONTINUOUS_STORAGE_WAIT type=%s', type(exc).__name__)
+            ready = False
+            await asyncio.sleep(30)
+
+@router.get('/status')
+def status(authorization:str=Header(default='')):
+    uid(authorization)
+    backend = store()
+    if hasattr(backend, 'ping'):
+        backend.ping()
+    return {'enabled': True, 'storage': 'postgres' if hasattr(backend, 'ping') else 'sqlite',
+            'storage_checked': True, 'worker_scope': 'bounded_scenarios_only',
+            'always_on_guaranteed': False}
 
 def uid(token): return int(auth.identity(token.removeprefix('Bearer ').strip()))
 def checked(fn,*args):

@@ -8,7 +8,7 @@ log = logging.getLogger("ashley.chat")
 GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b"
 
 
-async def groq_chat(system, message, history, timeout=25):
+async def groq_chat(system, message, history, timeout=25, max_completion_tokens=None):
     key = os.getenv("GROQ_API_KEY", "").strip()
     if not key:
         raise HTTPException(503, "Groq não configurado.")
@@ -21,7 +21,7 @@ async def groq_chat(system, message, history, timeout=25):
             response = await asyncio.wait_for(client.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": "Bearer " + key},
-                json={"model": model, "messages": messages},
+                json={"model": model, "messages": messages, **({"max_completion_tokens": max_completion_tokens} if max_completion_tokens is not None else {})},
             ), timeout=timeout)
             response.raise_for_status()
             answer = response.json()["choices"][0]["message"]["content"]

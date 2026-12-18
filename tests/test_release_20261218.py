@@ -78,6 +78,7 @@ def test_hosted_continuous_requires_explicit_persistent_path(monkeypatch):
     monkeypatch.setenv('RENDER','true')
     monkeypatch.setenv('ASHLEY_CONTINUOUS_ENABLED','1')
     monkeypatch.delenv('ASHLEY_CONTINUOUS_DB',raising=False)
+    monkeypatch.delenv('DATABASE_URL',raising=False)
     assert not continuous_router.continuous_enabled()
 
 def test_invalid_scenario_not_queued(tmp_path):
@@ -144,3 +145,74 @@ def test_v71_v72_router_owner_consent_and_audit(authenticated,tmp_path,monkeypat
     assert plan.status_code==200 and plan.json()['mode']=='quiet'
     assert c.get('/arquitetura/integracoes',headers=b).status_code==403
     assert c.get('/arquitetura/integracoes',headers=a).status_code==200
+
+
+def test_postgres_precedes_ephemeral_sqlite(monkeypatch):
+    from app.operations.postgres_continuous import PostgresContinuousStore, PostgresAnamnesis
+    from app.integrations.v71_v72_api import memory
+    monkeypatch.setenv('RENDER', 'true')
+    monkeypatch.setenv('DATABASE_URL', 'postgresql://fake.invalid/test')
+    monkeypatch.delenv('ASHLEY_CONTINUOUS_ENABLED', raising=False)
+    assert continuous_router.continuous_enabled()
+    assert isinstance(continuous_router.store(), PostgresContinuousStore)
+    assert isinstance(memory(), PostgresAnamnesis)
+    monkeypatch.setenv('ASHLEY_CONTINUOUS_ENABLED', '0')
+    assert not continuous_router.continuous_enabled()
+
+
+def test_postgres_adapter_no_implicit_ddl(monkeypatch):
+    from unittest.mock import Mock
+    from app.operations import postgres_continuous as pg
+    client = Mock()
+    monkeypatch.setattr(pg.psycopg, 'connect', Mock(return_value=client))
+    conn = pg.Connection('not-a-real-url')
+    conn.execute('BEGIN IMMEDIATE')
+    client.execute.assert_called_with('SELECT pg_catalog.pg_advisory_xact_lock(%s)', (pg.LOCK,))
+    conn.execute('SELECT * FROM episodes WHERE uid=?', (123,))
+    client.execute.assert_called_with('SELECT * FROM episodes WHERE uid=%s', (123,))
+    conn.close()
+    client.close.assert_called_once()
+
+
+def test_owner_diagnostics_require_owner_and_no_execution(authenticated, monkeypatch):
+    api, uid, other, a, b = authenticated
+    c = TestClient(api.app)
+    url = '/agentes/operacoes'
+    assert c.get(url+'/providers').status_code == 401
+    assert c.get(url+'/providers', headers=b).status_code == 403
+    monkeypatch.setenv('GROQ_API_KEY', 'internal-test-key')
+    r = c.get(url+'/providers', headers=a)
+    assert r.status_code == 200 and r.json()['groq']['configured']
+    assert 'internal-test-key' not in r.text
+    assert c.post(url+'/providers/probe',json={'provider':'groq'},headers=a).status_code == 422
+    path = 'app/operations/continuous.py'
+    goal = {'goal':'Revisar localmente', 'files':[path]}
+    assert c.post(url+'/plan',json=goal,headers=a).json()['production_changes_allowed'] is False
+    assert c.post(url+'/plan',json={**goal,'files':['app/security/auth.py']},headers=a).status_code == 422
+    r = c.post(url+'/review',json={**goal,'changes':{path:'exec("raise Exception()")'}},headers=a)
+    assert r.status_code==200 and not r.json()['executed']
+    assert r.json()['review']['static_findings']
+    assert not r.json()['darwin']['eligible_for_manual_review']
+    r = c.post(url+'/policy',json={'tool_name':'deploy.production'},headers=a).json()
+    assert r['approval_required'] and not r['executed']
+    assert c.post(url+'/policy',json={'tool_name':'unknown'},headers=a).json()['status']=='BLOQUEADO'
+    assert c.post(url+'/metrics',json={'indicators':{'quality':0.3},'thresholds':{'quality':0.5}},headers=a).json()['passed'] is False
+    assert c.post(url+'/impact',json={'metric':'latency','baseline':10,'observed':5,'evidence_ref':'synthetic'},headers=a).json()['delta']==-5
+    assert c.post(url+'/scenarios',json={'base':100,'changes':{'a':0.2}},headers=a).json()['scenarios']['a']==120
+    assert c.get('/cognitivo/continuo/status',headers=a).json()['storage']=='sqlite'
+
+
+def test_provider_probe_mocked_explicit_consent(authenticated, monkeypatch):
+    from app.API import agent_operations_router as ops
+    api, uid, other, a, b = authenticated
+    monkeypatch.setenv('GROQ_API_KEY', 'dummy')
+    calls = []
+    async def fake(name):
+        calls.append(name)
+        return True, 'mock-model'
+    monkeypatch.setattr(ops,'provider_probe',fake)
+    c=TestClient(api.app)
+    assert c.post('/agentes/operacoes/providers/probe',json={'provider':'groq','confirm':True},headers=b).status_code==403
+    assert calls==[]
+    r=c.post('/agentes/operacoes/providers/probe',json={'provider':'groq','confirm':True},headers=a)
+    assert r.json()['status']=='responded' and calls==['groq']

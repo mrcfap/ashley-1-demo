@@ -24,7 +24,7 @@ class ContinuousStore:
         if any(not isinstance(x,str) or not x.strip() or len(x)>500 for x in (subject,relation,obj)): raise ValueError('Fato inválido')
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
-            if db.execute('SELECT count(*) FROM episodes WHERE uid=?',(uid,)).fetchone()[0]>=5000: raise ValueError('Limite de memória')
+            if db.execute('SELECT count(*) AS n FROM episodes WHERE uid=?',(uid,)).fetchone()['n']>=5000: raise ValueError('Limite de memória')
             ident=uuid.uuid4().hex
             db.execute('INSERT INTO episodes VALUES(?,?,?,?,?,?)',(uid,ident,subject,relation,obj,time.time()))
         return ident
@@ -45,7 +45,7 @@ class ContinuousStore:
 
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
-            if db.execute("SELECT count(*) FROM jobs WHERE uid=? AND status='queued'",(uid,)).fetchone()[0]>=20: raise ValueError('Fila cheia')
+            if db.execute("SELECT count(*) AS n FROM jobs WHERE uid=? AND status='queued'",(uid,)).fetchone()['n']>=20: raise ValueError('Fila cheia')
             ident=uuid.uuid4().hex; db.execute('INSERT INTO jobs VALUES(?,?,?,?,?,?)',(uid,ident,json.dumps(payload),'queued',None,time.time())); return ident
     def tick(self):
         # Transaction serializes workers; bounded deterministic computation only.
@@ -67,7 +67,7 @@ class ContinuousStore:
         if metric not in ('latency_ms','error_rate','queue_depth') or not math.isfinite(threshold) or threshold<0: raise ValueError('Métrica inválida')
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
-            if db.execute('SELECT count(*) FROM watches WHERE uid=?',(uid,)).fetchone()[0]>=1000: raise ValueError('Limite de monitoramento')
+            if db.execute('SELECT count(*) AS n FROM watches WHERE uid=?',(uid,)).fetchone()['n']>=1000: raise ValueError('Limite de monitoramento')
             ident=uuid.uuid4().hex; db.execute('INSERT INTO watches(uid,id,metric,threshold) VALUES(?,?,?,?)',(uid,ident,metric,threshold)); return ident
     def observe(self,uid,metric,value):
         if not math.isfinite(value) or value<0: raise ValueError('Valor inválido')

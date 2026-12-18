@@ -10,7 +10,8 @@ class AutonomousCodingPhase3(AutonomousCodingPhase2):
 
     A revisão estática é local; os papéis ainda não são modelos independentes.
     """
-    def review_static(self, changes: dict[str, str]) -> dict:
+    @staticmethod
+    def review_static(changes: dict[str, str]) -> dict:
         findings = []
         for name, source in changes.items():
             if not name.endswith('.py'):

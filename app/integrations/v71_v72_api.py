@@ -21,6 +21,9 @@ class PacingIn(BaseModel):
     urgent: bool = False  # Client hint only: never a replacement for server-side safety screening
 
 def memory():
+    if os.getenv('DATABASE_URL'):
+        from app.operations.postgres_continuous import PostgresAnamnesis
+        return PostgresAnamnesis(os.environ['DATABASE_URL'])
     if os.getenv('RENDER') and not os.getenv('ASHLEY_ENGINES_DATA_DIR'):
         raise HTTPException(503, 'Memória biográfica exige armazenamento persistente.')
     return AnamnesisV71(DATA / 'v71_anamnesis.db')
