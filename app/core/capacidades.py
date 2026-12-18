@@ -13,6 +13,7 @@ CAPACIDADES = {
  'imagens': ('app.services.gemini_service', '/imagem/gerar', 'Geração de imagens'),
  'videos': ('app.services.gemini_service', '/video/gerar', 'Geração de vídeos'),
  'voz_neural': ('app.services.gemini_service', '/tts', 'Síntese de voz neural'),
+ 'cenario_continuo': ('app.operations.continuous', '/cognitivo/continuo/scenario', 'Simulação causal local, com processamento contínuo quando habilitado'),
  'planejamento': ('app.agents.planner', None, 'Planejamento'),
  'critica': ('app.agents.critic', None, 'Crítica e validação'),
  'casos': ('app.cases.motor_casos', None, 'Acompanhamento de casos'),

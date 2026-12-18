@@ -5,6 +5,7 @@ from email.policy import default
 
 # Somente segmentos que efetivamente representam user_id (não case_id etc.).
 _USER_PATHS = (
+    re.compile(r"^/gerados/(\d+)/[^/]+$"),
     re.compile(r"^/diagnostico/usuario/(\d+)$"),
     re.compile(r"^/memoria/buscar/(\d+)$"),
     re.compile(r"^/casos/(\d+)(?:/\d+)?$"),

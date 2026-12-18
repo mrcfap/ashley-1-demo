@@ -110,7 +110,8 @@ class SelfCodingEngine:
         ignore = shutil.ignore_patterns(
             ".git", ".venv", "venv", "__pycache__",
             ".ashley_evolution_workspaces", ".ashley_backups",
-            ".ashley_agent_missions", "perfis_faciais", "logs",
+            ".ashley_agent_missions", "perfis_faciais", "logs", "data", "generated", "uploads",
+            "backup_legado", "env.txt", "*.log", "*.backup*", "*.bak*", "*.pem", "*.key",
             ".env*", "*.db", "*.sqlite", "*.sqlite3", "*.npz",
             "*.wal", "*.shm"
         )
@@ -138,6 +139,10 @@ class SelfCodingEngine:
         if not alvo.is_relative_to(workspace):
             raise ValueError("Caminho inválido.")
         alvo.parent.mkdir(parents=True, exist_ok=True)
+        if self.avaliar_risco([str(rel)]) in {"ALTO", "CRITICO"}:
+            raise PermissionError("Arquivo de alto risco.")
+        if len(novo_conteudo) > 500_000:
+            raise ValueError("Candidato excede limite.")
         if alvo.suffix == ".py":
             ast.parse(novo_conteudo)
         alvo.write_text(novo_conteudo, encoding="utf-8")
@@ -176,7 +181,14 @@ class SelfCodingEngine:
 
     def executar_testes(self, workspace, comandos=None, timeout=90):
         workspace = self._validar_workspace(workspace)
-        comandos = comandos or [[sys.executable,"-m","compileall","-q","app"]]
+        if comandos is None:
+            # Código candidato é não confiável. AST valida a sintaxe sem executá-lo.
+            result = self.validar_python(workspace)
+            return {"ok": result["ok"], "resultados": [result], "ambiente_filtrado": True,
+                    "isolamento": "analise_estatica_sem_execucao", "testes_funcionais": False}
+        if os.getenv("RENDER") or os.getenv("ASHLEY_ENV", "").lower() in {"production", "prod"}:
+            raise PermissionError("Execução de testes de código candidato exige executor isolado externo.")
+
         resultados, ok_total = [], True
         # Não repassar chaves, DATABASE_URL ou outros segredos do servidor
         # para processos que executam código candidato.
@@ -233,6 +245,8 @@ class SelfCodingEngine:
             rel = self._safe_relative(rel)
             if rel.suffix.lower() != ".py":
                 raise ValueError("Promoção automática restrita a arquivos Python.")
+            if self.avaliar_risco([str(rel)]) in {"ALTO", "CRITICO"}:
+                raise PermissionError("Arquivo de alto risco.")
             src = (workspace / rel).resolve()
             dst = (raiz_projeto / rel).resolve()
 

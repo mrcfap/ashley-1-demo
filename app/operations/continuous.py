@@ -1,12 +1,14 @@
 """Bounded, opt-in cognitive utilities. No arbitrary execution or implicit learning."""
 import math, re, sqlite3, time, json, uuid
+from pathlib import Path
 from contextlib import closing
 from collections import Counter
 from app.operations.causal_scenario import simulate
 
 class ContinuousStore:
     def __init__(self, path):
-        self.path = path
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db, db:
             db.executescript('''CREATE TABLE IF NOT EXISTS episodes(uid INTEGER, id TEXT PRIMARY KEY, subject TEXT, relation TEXT, object TEXT, created REAL);
             CREATE TABLE IF NOT EXISTS jobs(uid INTEGER, id TEXT PRIMARY KEY, payload TEXT, status TEXT, result TEXT, created REAL);
@@ -21,6 +23,7 @@ class ContinuousStore:
         if not consent: raise ValueError('Consentimento necessário')
         if any(not isinstance(x,str) or not x.strip() or len(x)>500 for x in (subject,relation,obj)): raise ValueError('Fato inválido')
         with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
             if db.execute('SELECT count(*) FROM episodes WHERE uid=?',(uid,)).fetchone()[0]>=5000: raise ValueError('Limite de memória')
             ident=uuid.uuid4().hex
             db.execute('INSERT INTO episodes VALUES(?,?,?,?,?,?)',(uid,ident,subject,relation,obj,time.time()))
@@ -38,7 +41,10 @@ class ContinuousStore:
         with closing(self.connect()) as db, db: return db.execute('DELETE FROM episodes WHERE uid=? AND id=?',(uid,ident)).rowcount
     def enqueue(self,uid,payload):
         if len(json.dumps(payload))>30000: raise ValueError('Cenário grande demais')
+        simulate(**payload)  # rejeita entradas inválidas antes de ocupar fila
+
         with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
             if db.execute("SELECT count(*) FROM jobs WHERE uid=? AND status='queued'",(uid,)).fetchone()[0]>=20: raise ValueError('Fila cheia')
             ident=uuid.uuid4().hex; db.execute('INSERT INTO jobs VALUES(?,?,?,?,?,?)',(uid,ident,json.dumps(payload),'queued',None,time.time())); return ident
     def tick(self):
@@ -60,6 +66,8 @@ class ContinuousStore:
     def watch(self,uid,metric,threshold):
         if metric not in ('latency_ms','error_rate','queue_depth') or not math.isfinite(threshold) or threshold<0: raise ValueError('Métrica inválida')
         with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            if db.execute('SELECT count(*) FROM watches WHERE uid=?',(uid,)).fetchone()[0]>=1000: raise ValueError('Limite de monitoramento')
             ident=uuid.uuid4().hex; db.execute('INSERT INTO watches(uid,id,metric,threshold) VALUES(?,?,?,?)',(uid,ident,metric,threshold)); return ident
     def observe(self,uid,metric,value):
         if not math.isfinite(value) or value<0: raise ValueError('Valor inválido')

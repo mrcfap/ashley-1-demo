@@ -15,3 +15,12 @@ testes/env.txt
 **/*.log
 
 **/perfis_faciais/
+
+**/data/
+**/logs/
+**/*.npz
+**/*.wal
+**/*.shm
+**/*.backup*
+**/.pytest_cache/
+**/.ashley_agent_missions/

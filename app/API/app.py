@@ -71,6 +71,9 @@ async def consolidar_periodicamente():
 async def lifespan(app):
     tarefa = asyncio.create_task(consolidar_periodicamente())
     tarefas = [tarefa]
+    from app.API.continuous_router import continuous_enabled, process_pending
+    if continuous_enabled():
+        tarefas.append(asyncio.create_task(process_pending()))
     if os.getenv("GROQ_VALIDATE_ON_STARTUP", "0").strip() == "1":
         from app.services.cloud_providers import groq_startup_probe
         tarefas.append(asyncio.create_task(groq_startup_probe()))
@@ -92,6 +95,8 @@ app = FastAPI(
 
 from app.API.cognitivo_router import router as cognitivo_router
 app.include_router(cognitivo_router)
+from app.API.continuous_router import router as continuous_router
+app.include_router(continuous_router)
 from app.API.music_router import Command as MusicCommand, handle_command as handle_music_command, router as music_router
 app.include_router(music_router)
 
@@ -239,30 +244,34 @@ async def auth_guard(request: Request, call_next):
             return JSONResponse({'detail':'Cadastro incompleto ou autorização do responsável pendente.'},status_code=403)
         if account['age_group']!='adult' and not path.startswith('/chat/jobs/') and path not in {'/auth/me','/auth/logout','/auth/profile','/chat','/chat/jobs','/tts','/conexao/preferencias','/conexao/limpar'}:
             return JSONResponse({'detail':'Para menores, esta função aguarda filtros de segurança específicos. Chat e voz estão disponíveis após autorização.'},status_code=403)
-        # Em modo comercial, protege identificadores também em URL e query string.
-        if os.getenv('ASHLEY_COMMERCIAL_MODE', '0') == '1':
-            from app.security.commercial_guard import forbidden_identity_in_url
-            if forbidden_identity_in_url(path, request.query_params, uid):
-                return JSONResponse({'detail':'Identificador de usuário não corresponde à sessão.'},status_code=403)
+        # Isolamento de identidade obrigatório em todos os modos.
+        from app.security.commercial_guard import forbidden_identity_in_url
+        if forbidden_identity_in_url(path, request.query_params, uid):
+            return JSONResponse({'detail':'Identificador de usuário não corresponde à sessão.'},status_code=403)
         # Prevent cross-user reads and writes on all JSON/form endpoints.
         import json as _json
-        from starlette.requests import Request as _Request
         if request.method in ('POST','PUT','PATCH') and path not in {'/auth/logout'}:
-            body=await request.body()
-            content_type=request.headers.get('content-type','')
+            content_type=request.headers.get('content-type','').lower()
+            # Uploads já verificam identidade e limites nos endpoints; não duplicar
+            # arquivos grandes na memória antes que o parser possa limitá-los.
+            if ('application/json' in content_type or path == '/chat') and int(request.headers.get('content-length', '0')) > 5_000_000:
+                return JSONResponse({'detail':'Requisição muito grande.'},status_code=413)
+            if 'application/json' in content_type or path == '/chat':
+                collected = bytearray()
+                async for chunk in request.stream():
+                    collected.extend(chunk)
+                    if len(collected) > 5_000_000:
+                        return JSONResponse({'detail':'Requisição muito grande.'},status_code=413)
+                body = bytes(collected)
+                # Starlette reutiliza o corpo para a validação Pydantic da rota.
+                request._body = body
+            else:
+                body = b'' 
+
             if ('application/json' in content_type or path == '/chat') and body:
                 obj=_json.loads(body)
                 if isinstance(obj,dict) and 'user_id' in obj and int(obj['user_id']) != uid:
                     return JSONResponse({'detail':'user_id nao corresponde a sessao.'},status_code=403)
-            elif 'multipart/form-data' in content_type and body:
-                if os.getenv('ASHLEY_COMMERCIAL_MODE', '0') == '1':
-                    # Verifica ownership em upload antes de qualquer processamento de arquivo.
-                    from app.security.commercial_guard import multipart_user_id
-                    form_uid = multipart_user_id(body, content_type)
-                    if form_uid is not None and form_uid != uid:
-                        return JSONResponse({'detail':'user_id do upload não corresponde à sessão.'},status_code=403)
-            async def receive(): return {'type':'http.request','body':body,'more_body':False}
-            request._receive=receive
         if request.method in {'GET', 'POST'}:
             # Impede IDOR em rotas que recebem user_id no caminho.
             import re as _re
@@ -475,6 +484,9 @@ def registrar_reflexao_identidade(request: Request):
 def health():
     return {
         "status": "ok",
+        "scope": "liveness_only",
+        "capability_flags_mean": "route_implemented_not_live_verified",
+        "provider_tests_performed": False,
         "gemini_configured": gemini.configured,
         "chat": True,
         "web": True,
@@ -708,7 +720,7 @@ async def chat(data: ChatInput, request: Request):
     oq = orquestrador(data.user_id)
     try:
         def registrar_feedback_evolucao():
-            if oq.evolution_v11.politica(data.user_id)["auto_observar"]:
+            if ashley_auth.is_evolution_owner(data.user_id, perfil_usuario) and oq.evolution_v11.politica(data.user_id)["auto_observar"]:
                 sinais = oq.observar_desempenho_v11(data.message)
                 if sinais:
                     oq.detectar_e_criar_propostas_v11()
@@ -1458,8 +1470,14 @@ _tarefas_midia = {}
 
 async def _executar_tarefa_midia(tarefa, gerar, data):
     try:
-        tarefa["resultado"] = await gerar(data)
+        timeout = max(30, min(900, int(os.getenv("ASHLEY_MEDIA_JOB_TIMEOUT_SECONDS", "600"))))
+        tarefa["resultado"] = await asyncio.wait_for(gerar(data), timeout=timeout)
         tarefa["estado"] = "concluida"
+    except asyncio.TimeoutError:
+        tarefa.update(estado="falhou", erro="Tempo máximo de geração atingido.", codigo=504)
+    except asyncio.CancelledError:
+        tarefa.update(estado="cancelada", erro="Geração cancelada.", codigo=409)
+        raise
     except HTTPException as exc:
         tarefa.update(estado="falhou", erro=exc.detail, codigo=exc.status_code)
     except Exception:
@@ -1478,6 +1496,8 @@ def _iniciar_tarefa_midia(data, gerar):
     em_execucao = [t for t in _tarefas_midia.values() if t["fim"] is None]
     if len(em_execucao) >= 4 or any(t["uid"] == data.user_id for t in em_execucao):
         raise HTTPException(429, "Já há gerações em andamento. Aguarde a conclusão.")
+    if len(_tarefas_midia) >= 256:
+        raise HTTPException(429, "Fila de mídia temporariamente cheia.")
     tarefa_id = uuid.uuid4().hex
     tarefa = {"uid": data.user_id, "estado": "em_andamento", "fim": None}
     _tarefas_midia[tarefa_id] = tarefa
@@ -1651,8 +1671,9 @@ async def autoprogramar_melhoria(proposta_id: str, data: AutoProgramarInput):
         raise HTTPException(status_code=403, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Falha V10: {e}")
+    except Exception:
+        logger_chat.exception("Falha V10 na geração de candidata")
+        raise HTTPException(status_code=500, detail="Falha V10. Consulte o registro operacional.")
 
 
 @app.get("/evolucao-v11/{user_id}")
@@ -1677,6 +1698,8 @@ async def politica_evolucao_v11(data: EvolucaoV11PoliticaInput):
         return oq.politica_evolucao_v11(**mudancas)
     except PermissionError as e:
         raise HTTPException(status_code=403,detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422,detail=str(e))
 
 
 
@@ -2030,6 +2053,8 @@ app.include_router(v62_v65_router)
 
 from app.integrations.v66_v75_api import router as v66_v75_router
 app.include_router(v66_v75_router)
+from app.integrations.v71_v72_api import router as v71_v72_router
+app.include_router(v71_v72_router)
 
 # V76 Humanity Core: rotas protegidas por sessao Ashley e politica adulta.
 from app.humanity_v76.api import make_router as make_v76_router
@@ -2137,6 +2162,14 @@ async def vision_presence_stop(user_id: int):
 # Diagnóstico seguro de arquitetura: leitura estática, sem executar motores.
 from app.architecture_diagnostics import router as architecture_router
 app.include_router(architecture_router)
+
+@app.get('/arquitetura/integracoes')
+def architecture_integration_report(request: Request):
+    account = request.state.account
+    if not ashley_auth.is_evolution_owner(account['user_id'], account):
+        raise HTTPException(403, 'Auditoria detalhada restrita à conta proprietária.')
+    from app.architecture_integration_audit import auditar_integracoes
+    return auditar_integracoes()
 
 from app.architecture_homologation import router as homologation_router
 app.include_router(homologation_router)

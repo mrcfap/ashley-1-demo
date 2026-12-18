@@ -1,3 +1,7 @@
+"""Utilidades cognitivas opt-in e processamento local de cenários limitados."""
+import asyncio
+import logging
+import os
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 from pathlib import Path
@@ -5,8 +9,32 @@ from functools import lru_cache
 from app.security import auth
 from app.operations.continuous import ContinuousStore, free_fall
 router=APIRouter(prefix='/cognitivo/continuo')
-@lru_cache(maxsize=1)
-def store(): return ContinuousStore(Path(__file__).resolve().parents[2]/'data'/'continuous.sqlite3')
+def continuous_enabled():
+    # Render não oferece persistência SQLite por padrão: requer configuração explícita.
+    default = '0' if os.getenv('RENDER') else '1'
+    return os.getenv('ASHLEY_CONTINUOUS_ENABLED', default) == '1' and (
+        not os.getenv('RENDER') or bool(os.getenv('ASHLEY_CONTINUOUS_DB'))
+    )
+
+@lru_cache(maxsize=4)
+def _store(path):
+    return ContinuousStore(Path(path))
+
+def store():
+    if not continuous_enabled():
+        raise HTTPException(503, 'Motor contínuo desativado ou sem armazenamento persistente configurado.')
+    return _store(os.getenv('ASHLEY_CONTINUOUS_DB') or str(Path(__file__).resolve().parents[2]/'data'/'continuous.sqlite3'))
+
+async def process_pending():
+    """Autonomia limitada: calcula simulações previamente solicitadas; nunca opera serviços externos."""
+    while True:
+        try:
+            processed = await asyncio.to_thread(lambda: store().tick())
+        except Exception:
+            logging.getLogger('ashley.continuous').exception('Falha no processamento de cenário')
+            processed = False
+        await asyncio.sleep(0.25 if processed else 2)
+
 def uid(token): return int(auth.identity(token.removeprefix('Bearer ').strip()))
 def checked(fn,*args):
     try: return fn(*args)

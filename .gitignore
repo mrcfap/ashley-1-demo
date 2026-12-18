@@ -1,4 +1,4 @@
-﻿.env
+.env
 .env.*
 !.env.example
 __pycache__/
@@ -38,3 +38,15 @@ app/vision/*_backup.py
 *.zip
 *.pem
 *.key
+
+# Dados de execução, anexos e backups locais
+**/generated/
+**/logs/
+**/perfis_faciais/
+*.npz
+*.sqlite*
+*.wal
+*.shm
+*.backup*
+.pytest_cache/
+.ashley_agent_missions/

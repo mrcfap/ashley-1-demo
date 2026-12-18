@@ -12,7 +12,7 @@ from app.engines_v62.nexus import NexusEngine
 from app.engines_v63_v65.engines import PsycheSynapseV63, EpistemicCoreV65
 
 router = APIRouter(prefix='/api/v1/engines', tags=['Ashley V62-V65'])
-DATA = Path(os.environ.get('ASHLEY_ENGINES_DATA_DIR', str(Path(__file__).resolve().parents[3] / 'data')))
+DATA = Path(os.environ.get('ASHLEY_ENGINES_DATA_DIR', str(Path(__file__).resolve().parents[2] / 'data')))
 
 def identity(request: Request) -> str:
     token = request.headers.get('authorization','').removeprefix('Bearer ').strip()

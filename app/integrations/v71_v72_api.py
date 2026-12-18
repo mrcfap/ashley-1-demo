@@ -21,6 +21,8 @@ class PacingIn(BaseModel):
     urgent: bool = False  # Client hint only: never a replacement for server-side safety screening
 
 def memory():
+    if os.getenv('RENDER') and not os.getenv('ASHLEY_ENGINES_DATA_DIR'):
+        raise HTTPException(503, 'Memória biográfica exige armazenamento persistente.')
     return AnamnesisV71(DATA / 'v71_anamnesis.db')
 
 @router.post('/v71/milestones', status_code=201)
@@ -46,7 +48,9 @@ def delete_milestone(record_id: str, uid: str = Depends(identity)):
 @router.post('/v72/response-plan')
 def response_plan(data: PacingIn, uid: str = Depends(identity)):
     try:
+        from app.neuropsyche_v59.engine import NeuroPsycheV59
+        urgent = data.urgent or NeuroPsycheV59().assess(data.message)['level'] == 'urgent'
         return ResonanceSilenceV72().plan(preference=data.preference,
-                                         message=data.message, urgent=data.urgent)
+                                         message=data.message, urgent=urgent)
     except ValueError as e:
         raise HTTPException(422, str(e))

@@ -86,6 +86,7 @@ class EvolutionEngineV11:
         p=dict(self.DEFAULT_POLICY)
         if r:
             p.update(json.loads(r[0]))
+        p["auto_promover_producao"] = False
         return p
 
     def definir_politica(self, user_id, **mudancas):
@@ -96,7 +97,18 @@ class EvolutionEngineV11:
         # Produção nunca é ligada implicitamente.
         if mudancas.get("auto_promover_producao") is True:
             raise PermissionError("Promoção autônoma em produção não pode ser habilitada pela V11.")
+        ranges = {"min_ocorrencias": (2, 100), "janela_observacoes": (5, 1000),
+                  "max_tentativas_correcao": (0, 5)}
+        for key, value in mudancas.items():
+            if key in ranges:
+                low, high = ranges[key]
+                if type(value) is not int or not low <= value <= high:
+                    raise ValueError(f"Valor inválido para {key}: permitido {low}–{high}.")
+            elif type(value) is not bool:
+                raise ValueError(f"Valor booleano obrigatório para {key}.")
         p=self.politica(user_id); p.update(mudancas)
+        if p["min_ocorrencias"] > p["janela_observacoes"]:
+            raise ValueError("A janela deve comportar o mínimo de ocorrências.")
         with self._conn() as c:
             c.execute("""INSERT INTO evolucao_v11_politica(user_id,politica_json,atualizado_em)
                          VALUES(?,?,?)
