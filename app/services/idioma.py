@@ -72,8 +72,17 @@ ALIASES = {
     "marata": "mr-IN", "marathi": "mr-IN",
     "guzerate": "gu-IN", "gujarati": "gu-IN",
 }
+# Explicit language aliases cover the full catalog.
+ALIASES.update({
+    "alemão":"de-DE", "german":"de-DE", "francês":"fr-FR", "french":"fr-FR",
+    "japonês":"ja-JP", "japanese":"ja-JP", "russo":"ru-RU", "russian":"ru-RU",
+    "polonês":"pl-PL", "polish":"pl-PL", "persa":"fa-IR", "persian":"fa-IR",
+    "hindi":"hi-IN", "bengali":"bn-IN", "indonésio":"id-ID", "indonesian":"id-ID",
+    "coreano":"ko-KR", "korean":"ko-KR", "turco":"tr-TR", "turkish":"tr-TR",
+    "italiano":"it-IT", "italian":"it-IT",
+})
 PEDIDO_IDIOMA = re.compile(
-    r"\b(?:em|in)\s+(" + "|".join(map(re.escape, ALIASES)) + r")\b", re.I
+    r"\b(?:em|in|en)\s+(" + "|".join(map(re.escape, ALIASES)) + r")\b", re.I
 )
 
 
@@ -84,25 +93,28 @@ def idioma_conversa(preferencia: str, mensagem: str) -> str:
     pedido = PEDIDO_IDIOMA.search(mensagem)
     if pedido:
         return ALIASES[pedido[1].lower()]
-    if re.search(r"[\u05d0-\u05ea]", mensagem):
-        return "he-IL"
-    if re.search(r"[\u4e00-\u9fff]", mensagem):
-        return "zh-CN"
-    if re.search(r"[\u0621-\u064a]", mensagem):
-        return "ar-SA"
-    return "auto"
+    return _inferir_idioma(mensagem) or "auto"
+
+
+# Script checks catch clear mismatches, not grammatical quality or all languages
+# sharing the same alphabet. Explicit selection always takes precedence.
+_SCRIPTS = {
+    "zh-CN": r"[\u4e00-\u9fff]", "zh-HK": r"[\u4e00-\u9fff]",
+    "ja-JP": r"[\u3040-\u30ff\u4e00-\u9fff]", "ko-KR": r"[\uac00-\ud7af]",
+    "ar-SA": r"[\u0600-\u06ff]", "ur-PK": r"[\u0600-\u06ff]", "fa-IR": r"[\u0600-\u06ff]",
+    "he-IL": r"[\u0590-\u05ff]", "ru-RU": r"[\u0400-\u04ff]", "uk-UA": r"[\u0400-\u04ff]",
+    "hi-IN": r"[\u0900-\u097f]", "mr-IN": r"[\u0900-\u097f]", "bn-IN": r"[\u0980-\u09ff]",
+    "ta-IN": r"[\u0b80-\u0bff]", "te-IN": r"[\u0c00-\u0c7f]", "gu-IN": r"[\u0a80-\u0aff]",
+    "am-ET": r"[\u1200-\u137f]", "th-TH": r"[\u0e00-\u0e7f]",
+}
 
 
 def resposta_no_idioma(texto: str, idioma: str) -> bool:
-    if idioma in {"zh-CN", "zh-HK"}:
-        return bool(re.search(r"[\u4e00-\u9fff]", texto))
-    if idioma == "he-IL":
-        return bool(re.search(r"[\u05d0-\u05ea]", texto))
-    if idioma == "ur-PK":
-        return bool(re.search(r"[\u0621-\u06d3]", texto))
-    if idioma == "ar-SA":
-        return bool(re.search(r"[\u0621-\u064a]", texto))
-    return True
+    # Numbers and code can be legitimate in any language.
+    if not any(c.isalpha() for c in texto):
+        return True
+    pattern = _SCRIPTS.get(idioma)
+    return bool(re.search(pattern, texto)) if pattern else True
 
 
 def voz_edge(idioma: str, persona: str) -> str:
@@ -179,38 +191,36 @@ def resposta_saudacao(mensagem: str, idioma: str) -> tuple[str, str] | None:
     return RESPOSTAS_SAUDACAO[idioma_resposta], idioma_resposta
 
 
-def detectar_idioma_texto_tts(texto: str, preferencia: str = "auto") -> str:
-    """Seleciona voz por escrita quando o cliente não informa idioma explícito.
-
-    Scripts ambíguos permanecem em pt-BR: não adivinhar árabe/urdu nem
-    mandarim/cantonês sem contexto. Idioma explicitamente selecionado prevalece.
-    """
-    if preferencia in IDIOMAS:
-        return preferencia
+def _inferir_idioma(texto: str) -> str | None:
     texto = str(texto or "")
-    if re.search(r"[\u0b80-\u0bff]", texto):
-        return "ta-IN"
-    if re.search(r"[\u0c00-\u0c7f]", texto):
-        return "te-IN"
-    if re.search(r"[\u0a80-\u0aff]", texto):
-        return "gu-IN"
-    if re.search(r"[\u0e00-\u0e7f]", texto):
-        return "th-TH"
-    if re.search(r"[\u1200-\u137f]", texto):
-        return "am-ET"
-    if re.search(r"[\u0590-\u05ff]", texto):
-        return "he-IL"
+    greeting = SAUDACOES_SIMPLES.get(texto.strip().casefold().strip("!！¡.。?？¿ "))
+    if greeting:
+        return greeting
+    # Closely related shared scripts require an explicit language choice.
     if re.search(r"[\u3040-\u30ff]", texto):
         return "ja-JP"
-    if re.search(r"[\uac00-\ud7af]", texto):
-        return "ko-KR"
-    if re.search(r"[\u0980-\u09ff]", texto):
-        return "bn-IN"
     if re.search(r"[\u0400-\u04ff]", texto):
         return "uk-UA" if re.search(r"[іїєґІЇЄҐ]", texto) else "ru-RU"
     if re.search(r"[\u0600-\u06ff]", texto):
-        # Caracteres exclusivos do urdu, não presentes no árabe padrão.
         return "ur-PK" if re.search(r"[ٹڈڑںھہپچژگے]", texto) else "ar-SA"
-    if re.search(r"[\u4e00-\u9fff]", texto):
-        return "zh-CN"
-    return "pt-BR"
+    for code in ("ta-IN","te-IN","gu-IN","th-TH","am-ET","he-IL","ko-KR","bn-IN","zh-CN"):
+        if re.search(_SCRIPTS[code], texto):
+            return code
+    if re.search(_SCRIPTS["hi-IN"], texto):
+        return "hi-IN"
+    # Conservative heuristics for common conversational phrases; ambiguous
+    # Latin-script text remains auto rather than forcing Portuguese.
+    lowered = texto.casefold()
+    clues = {
+        "en-US": r"\b(?:good morning|good evening|how are you|thank you|could you|would you|what is|i need|please|hello|the)\b",
+        "es-ES": r"\b(?:buenos días|buenas tardes|buenas noches|cómo estás|muchas gracias|puedes|quiero|necesito|hola|usted)\b",
+        "pt-BR": r"\b(?:bom dia|boa tarde|boa noite|como vai|obrigad[oa]|você|vocês|preciso|olá|quero|não)\b",
+    }
+    scores = {code: len(re.findall(pattern, lowered)) for code, pattern in clues.items()}
+    ranked = sorted(scores, key=scores.get, reverse=True)
+    return ranked[0] if scores[ranked[0]] > scores[ranked[1]] else None
+
+
+def detectar_idioma_texto_tts(texto: str, preferencia: str = "auto") -> str:
+    """Explicit selection prevails; otherwise use best-effort inference."""
+    return preferencia if preferencia in IDIOMAS else (_inferir_idioma(texto) or "pt-BR")
