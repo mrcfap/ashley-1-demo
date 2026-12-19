@@ -1,5 +1,6 @@
 """Functional limited prototypes V95-V100. No LLM, external tools, deployment or emotion diagnosis."""
 from __future__ import annotations
+from contextlib import contextmanager
 import ast
 import hashlib
 import json
@@ -23,7 +24,32 @@ CAPABILITIES={
 DB_PATH=Path(os.environ.get('AXYNTORA_V100_DB',str(Path(__file__).resolve().parents[2]/'data'/'v95_v100.db')))
 _LOCK=threading.RLock()
 def now(): return datetime.now(timezone.utc).isoformat()
+class _PostgresRecords:
+    def __init__(self, db):
+        self.db = db
+
+    def execute(self, sql, params=()):
+        import re
+        sql = re.sub(r"\brecords\b", "ashley_private.v100_records", sql).replace("?", "%s")
+        return self.db.execute(sql, params)
+
+
+@contextmanager
 def connect():
+    if os.getenv("DATABASE_URL"):
+        import psycopg
+        from psycopg.rows import dict_row
+        with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=10, row_factory=dict_row) as db:
+            db.execute("CREATE SCHEMA IF NOT EXISTS ashley_private")
+            db.execute("""CREATE TABLE IF NOT EXISTS ashley_private.v100_records (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL,
+                payload TEXT NOT NULL, created TEXT NOT NULL)""")
+            db.execute("ALTER TABLE ashley_private.v100_records ENABLE ROW LEVEL SECURITY")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_v100_records_user_kind ON ashley_private.v100_records(user_id,kind,created)")
+            yield _PostgresRecords(db)
+        return
+    if os.getenv("RENDER"):
+        raise RuntimeError("Armazenamento persistente indisponível; configure DATABASE_URL.")
     DB_PATH.parent.mkdir(parents=True,exist_ok=True)
     db=sqlite3.connect(str(DB_PATH),timeout=10)
     db.row_factory=sqlite3.Row
@@ -33,7 +59,11 @@ def connect():
        payload TEXT NOT NULL, created TEXT NOT NULL);
        CREATE INDEX IF NOT EXISTS idx_v100_user_kind ON records(user_id,kind,created);
        CREATE TABLE IF NOT EXISTS preferences(user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);""")
-    return db
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
 def catalog():
     return [{'id':f'V{k}','name':v,'capabilities':CAPABILITIES[k], 'status':'functional_limited_prototype',
              'requires_authentication':True,'autonomous_execution':False} for k,v in NAMES.items()]
@@ -55,6 +85,21 @@ def _delete(user,kind,rid):
     with _LOCK,connect() as db:
         result=db.execute('DELETE FROM records WHERE user_id=? AND kind=? AND id=?',(str(user),kind,rid))
         return result.rowcount>0
+def update_status(user, kind, rid, status, allowed):
+    if status not in allowed:
+        raise ValueError("Estado inválido")
+    with _LOCK, connect() as db:
+        row = db.execute("SELECT payload FROM records WHERE id=? AND user_id=? AND kind=?",
+                         (rid, str(user), kind)).fetchone()
+        if row is None:
+            return None
+        payload = json.loads(row["payload"])
+        payload.update(status=status, updated=now())
+        db.execute("UPDATE records SET payload=? WHERE id=? AND user_id=? AND kind=?",
+                   (json.dumps(payload, ensure_ascii=False), rid, str(user), kind))
+    return {"id": rid, **payload}
+
+
 def _require_text(value,field,maxlen=4000):
     if not isinstance(value,str) or not value.strip() or len(value)>maxlen: raise ValueError(f'{field}: texto obrigatório (máximo {maxlen})')
     return value.strip()
@@ -87,7 +132,9 @@ def proposal_review(user,rid,approved):
     with _LOCK,connect() as db:
         row=db.execute('SELECT payload FROM records WHERE id=? AND user_id=? AND kind=?',(rid,str(user),'proposal')).fetchone()
         if row is None: raise KeyError('Proposta não encontrada')
-        payload=json.loads(row['payload']);payload['status']='approved_for_manual_action' if approved else 'rejected'
+        payload=json.loads(row['payload']);
+        if payload.get('status') != 'pending': raise ValueError('Sugestão já revisada')
+        payload['reviewed_at']=now();payload['status']='approved_for_manual_action' if approved else 'rejected'
         payload['approved']=approved;payload['executed']=False
         db.execute('UPDATE records SET payload=? WHERE id=? AND user_id=?',(json.dumps(payload,ensure_ascii=False),rid,str(user)))
     return {'id':rid,**payload}
