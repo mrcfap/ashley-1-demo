@@ -530,7 +530,7 @@ async function dualChat(message,{playMusic=false}={}){
  const pedidoComite=message.match(/^comit[eê]\s*:\s*(.+)$/is);
  const data=await jsonFetch('/api/v1/triad/micd/converse',{
   method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({message:pedidoComite?pedidoComite[1]:message,turns:pedidoComite?4:2,session_id:dualSession,context:dualSession?[]:dualContext,language,tool_context:typeof dualToolContext==="string"?dualToolContext:""})
+  body:JSON.stringify({message:pedidoComite?pedidoComite[1]:message,turns:pedidoComite?4:2,session_id:dualSession,context:dualSession?[]:dualContext,language,tool_context:typeof dualToolContext==="string"&&/\b(?:resultado|arquivo|foto|imagem|consulta|documento|tarefa|analise|analisa|dados|pesquisa)\b/i.test(message)?dualToolContext:""})
  });
  if(data.model==='consentimento-verificado')window.dispatchEvent(new Event('conexao-atualizada'));
  if(data.youtube_url){
@@ -543,10 +543,12 @@ async function dualChat(message,{playMusic=false}={}){
  }
  dualSession=data.session_id;
  dualContext=[];
+ if(typeof dualToolContext==="string")dualToolContext="";
  for(const turn of data.turns){
   if(!['Ashley','Ashen'].includes(turn.agent))continue;
   if(turn.status==='repetido')add(turn.agent+' não apresentou uma contribuição própria.','system');
   else if(turn.status==='indisponivel')add(turn.agent+' não conseguiu responder a esta mensagem.','system');
+  else if(turn.model==='search-verified'&&data.web_sources?.length){addArtifact(turn.agent+': '+turn.text,'Dupla',{webSources:data.web_sources});if(typeof dualToolContext==='string')dualToolContext='';}
   else add(turn.agent+': '+turn.text);
  }
  void speakDualTurns(data.turns,generation,data.language||language).catch(()=>{});
@@ -1034,7 +1036,7 @@ async function runCreation(mode,prompt,options={}){
   }
   if(mode==='web'){
    const d=await postJSON('/web/pesquisar',{consulta:prompt});
-   addArtifact(typeof d.resultado==='string'?d.resultado:JSON.stringify(d.resultado||d,null,2),persona,{});
+   addArtifact(answerOf(d),persona,{webSources:Array.isArray(d.web_sources)?d.web_sources:[]});
    return;
   }
   if(mode==='image'&&options.source){
@@ -1087,7 +1089,7 @@ $('form').onsubmit=async e=>{
  e.preventDefault();if(busy)return;
  const msg=$('message').value.trim();
  if(!msg&&!selectedFile)return;
- const mode=requestedArtifact(msg)|| (dualMode&&/^(?:(?:ashley|ashen|os dois|vocês)[, ]+)?(?:pesquise|busque|procure|search|busca|investiga)\b/i.test(msg)?'web':'');
+ const mode=requestedArtifact(msg);
  if(msg)add(msg,'user');
  if(selectedFile)add(`📎 ${selectedFile.name}`,'user');
  $('message').value='';
