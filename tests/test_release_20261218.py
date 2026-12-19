@@ -179,6 +179,10 @@ def test_owner_diagnostics_require_owner_and_no_execution(authenticated, monkeyp
     c = TestClient(api.app)
     url = '/agentes/operacoes'
     assert c.get(url+'/providers').status_code == 401
+    assert c.get(url+'/sandbox', headers=b).status_code == 403
+    sandbox = c.get(url+'/sandbox', headers=a).json()
+    assert sandbox['owner_approval_required'] and not sandbox['os_isolation_verified']
+    assert not sandbox['candidate_execution'] and not sandbox['production_write']
     assert c.get(url+'/providers', headers=b).status_code == 403
     monkeypatch.setenv('GROQ_API_KEY', 'internal-test-key')
     r = c.get(url+'/providers', headers=a)
