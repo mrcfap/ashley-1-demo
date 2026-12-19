@@ -1558,7 +1558,7 @@ def baixar_gerado(user_id: int, nome: str, request: Request):
 @app.post("/tts")
 async def tts(
     texto: str = Form(...),
-    persona: str = Form("Ashley"),
+    persona: Literal["Ashley", "Ashen"] = Form("Ashley"),
     language: Idioma = Form("auto"),
 ):
     texto = preparar_texto_voz(texto)
@@ -1593,7 +1593,7 @@ async def tts(
     logger_chat.info("TTS: provedor=%s idioma=%s bytes=%d", model, idioma, len(audio_bytes))
     return Response(content=audio_bytes,
                     media_type="audio/mpeg" if arquivo.suffix.lower() == ".mp3" else "audio/wav",
-                    headers={"X-Ashley-Model": model, "Cache-Control": "no-store"})
+                    headers={"X-Ashley-Model": model, "X-Axyntora-Persona": persona, "Cache-Control": "no-store"})
 
 
 # ==================================================
