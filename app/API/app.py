@@ -555,8 +555,9 @@ def buscar_memoria(user_id: int, q: str = ""):
 
 @app.post("/web/pesquisar")
 async def pesquisar_web(data: WebInput):
-    oq = orquestrador(data.user_id)
-    return await oq.executar_busca_web(data.consulta)
+    from app.services.pesquisa_chat import pesquisar_no_chat
+    result = await pesquisar_no_chat(orquestrador(data.user_id).ferramentas, data.consulta)
+    return {**result, "sucesso": result["web_success"], "resultado": result["answer"], "dados": result["web_sources"]}
 
 
 @app.get("/conexao/preferencias")
@@ -631,6 +632,11 @@ async def chat(data: ChatInput, request: Request):
                     "user_id": data.user_id, "model": "music"}
     from app.architecture_diagnostics import responder_evolucao, responder_funcoes_do_painel
     from app.services.pendencias import responder_pendencias
+    from app.services.institutional_context import resolve_institution
+    institutional = await asyncio.to_thread(resolve_institution, data.user_id, data.message, data.history)
+    if institutional and idioma in ("pt-BR", "auto"):
+        return {"answer": institutional[0] if persona == "Ashley" else institutional[0] + "\n\n" + institutional[1],
+                "persona": persona, "language": "pt-BR", "user_id": data.user_id, "model": "institutional-verified"}
 
     resposta_local = responder_funcoes_do_painel(data.message) or responder_evolucao(data.message)
     if resposta_local is None:
@@ -667,10 +673,10 @@ async def chat(data: ChatInput, request: Request):
         return {"answer": resposta_para_chat(), "persona": persona, "language": "pt-BR",
                 "user_id": data.user_id, "model": "inventario-local-estatico"}
     if idioma in ("pt-BR", "auto"):
-        from app.services.pesquisa_chat import PEDIDO_WEB, pesquisar_no_chat
+        from app.services.pesquisa_chat import explicit_search, pesquisar_no_chat, memory_requested, search_target
         from app.services.informacao_atual import classificar, responder_atual
         consulta_atual = classificar(data.message, data.history)
-        busca_explicita = PEDIDO_WEB.search(data.message)
+        busca_explicita = explicit_search(data.message)
         # A consulta oficial solicitada explicitamente conserva o filtro de domínio.
         busca_bcb_explicita = busca_explicita and re.search(r"banco central do brasil", data.message, re.I)
         if consulta_atual or busca_explicita:
@@ -686,7 +692,12 @@ async def chat(data: ChatInput, request: Request):
                 resultado_pesquisa = await responder_atual(FerramentasAshley(), consulta_atual)
                 model = "informacao-atual"
             else:
-                resultado_pesquisa = await pesquisar_no_chat(orquestrador(data.user_id).ferramentas, data.message)
+                resultado_pesquisa = await pesquisar_no_chat(orquestrador(data.user_id).ferramentas, data.message, data.history)
+                if memory_requested(data.message):
+                    from app.services.personal_facts import resposta_memoria_pessoal
+                    alvo = search_target(data.message, data.history)
+                    memo = await resposta_memoria_pessoal(memoria_longa, data.user_id, "Quem é "+alvo, timeout=MEMORY_TIMEOUT_SECONDS)
+                    resultado_pesquisa["answer"] = ("Memória da sua conta: "+(memo or "Não encontrei vínculo confirmado.")+"\n\n"+resultado_pesquisa["answer"])
                 model = "pesquisa-web"
             logger_chat.warning("CHAT pesquisa model=%s categoria=%s status=%s resultados=%s",
                                 model, resultado_pesquisa.get("current_category", "explicit"),
@@ -775,6 +786,13 @@ async def chat(data: ChatInput, request: Request):
         'Não deduza apelidos nem associe rostos ao cadastro sem confirmação.'
         if nome_cadastrado else 'PERFIL AUTENTICADO: Não há nome cadastrado disponível.'
     )
+    from app.services.institutional_context import context_for
+    from app.services.personal_facts import profile_context
+    try:
+        contexto_identidade += "\n" + await asyncio.to_thread(context_for, data.user_id, data.message, data.history)
+        contexto_identidade += "\n" + await asyncio.to_thread(profile_context, memoria_longa, data.user_id, data.message)
+    except Exception:
+        logger_chat.warning("Contexto institucional ou pessoal parcialmente indisponível")
     conexao_prompt, conexao_sinais = await asyncio.to_thread(
         oq.motor_conexao.instrucoes, data.message, data.user_id, menor=(age_group != 'adult'), persona=persona
     )
