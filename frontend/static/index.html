@@ -730,7 +730,7 @@ $('runModal').onclick=async()=>{
    addMedia(d.mensagem||'Vídeo gerado.',urlOf(d),'video');
   }else{
    const d=await jsonFetch('/web/pesquisar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({consulta:prompt,user_id:USER_ID})});
-   add(typeof d.resultado==='string'?d.resultado:JSON.stringify(d.resultado||d,null,2));
+   add(typeof d.resultado==='string'?d.resultado:answerOf(d));
   }
  }catch(e){add('Erro: '+e.message,'system')}finally{setState('Pronta')}
 };
