@@ -1,9 +1,12 @@
-"""Endpoints autenticados, sem chamadas externas nem execução autônoma."""
+"""TRIAD: diálogo autenticado, visualizações e planejamento sem execução autônoma."""
 from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from app.security import auth
 from app.services.youtube_music import music_request
+from app.services.idioma import IDIOMAS, Idioma, idioma_conversa, resposta_saudacao, resposta_no_idioma, detectar_idioma_texto_tts
+from app.services.texto_voz import limpar_resposta_modelo
+import os
 
 router = APIRouter(prefix='/api/v1/triad', tags=['MICD-MRIV-HORIZON'])
 
@@ -34,7 +37,7 @@ def dual(req: DualRequest, user_id: str = Depends(identity)):
             'mode': 'dual' if req.enabled else 'ashley',
             'agents': [{'name':'Ashley','role':'análise colaborativa'},
                        {'name':'Ashen','role':'contraponto fundamentado'}] if req.enabled else [{'name':'Ashley'}],
-            'initial_message':req.message, 'requires_model_integration':True,
+            'initial_message':req.message, 'requires_model_integration':False,
             'rules':['Alternar turnos','Não exigir consenso','Não executar ações externas sem autorização']}
 
 class VisualRequest(BaseModel):
@@ -84,7 +87,7 @@ def horizon(req: HorizonRequest, user_id: str = Depends(identity)):
 @router.get('/status')
 def status(user_id: str = Depends(identity)):
     return {'user_id':user_id,'MICD':'session_control_prototype','MRIV':'recommendation_and_calculation_prototype',
-            'HORIZON':'supervised_planning_prototype','llm_dual_dialogue':'implemented_local_ollama_requires_runtime_test','frontend_widgets':False,'autonomous_execution':False}
+            'HORIZON':'supervised_planning_prototype','llm_dual_dialogue':'implemented_requires_runtime_test','provider':_provider(),'frontend_widgets':False,'autonomous_execution':False}
 
 # Painel independente: nenhuma chamada de modelo nem ação externa é executada.
 from fastapi.responses import HTMLResponse
@@ -134,6 +137,7 @@ _MAX_SESSIONS = 100
 
 class ConversationRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2500)
+    language: Idioma = "auto"
     turns: int = Field(default=2, ge=1, le=4)
     context: list[dict[str, str]] = Field(default_factory=list, max_length=8)
     session_id: str | None = Field(default=None, min_length=8, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
@@ -162,13 +166,14 @@ def _get_session(user_id, session_id):
         if historico is None:
             raise HTTPException(
                 404,
-                'Sess?o n?o encontrada ou expirada'
+                'Sessão não encontrada ou expirada'
             )
 
         _SESSIONS[key] = historico
         _SESSION_LOCKS[key] = asyncio.Lock()
 
     _SESSIONS.move_to_end(key)
+    _trim_sessions()
     return _SESSIONS[key]
 
 
@@ -182,11 +187,37 @@ def _new_session(user_id):
     _SESSIONS[key] = []
     _SESSION_LOCKS[key] = asyncio.Lock()
 
+    _trim_sessions()
+    return sid
+
+
+def _trim_sessions():
+    # Never evict a lock for a request in flight.
     while len(_SESSIONS) > _MAX_SESSIONS:
-        old_key, _ = _SESSIONS.popitem(last=False)
+        old_key = next((k for k in list(_SESSIONS)[:-1] if not _SESSION_LOCKS[k].locked()), None)
+        if old_key is None:
+            break
+        _SESSIONS.pop(old_key, None)
         _SESSION_LOCKS.pop(old_key, None)
 
-    return sid
+
+def _provider():
+    return os.getenv("ASHLEY_TRIAD_PROVIDER", "ollama").strip().lower()
+
+
+async def _chat_turn(system, prompt, history):
+    # Deliberate owner configuration only: no silent local-to-cloud fallback.
+    provider = _provider()
+    if provider == "ollama":
+        return await chat_local(system, prompt, history)
+    if provider == "gemini":
+        from app.API.app import gemini
+        return await gemini.chat_com_fallback(system, prompt, history, budget_seconds=35)
+    if provider == "groq":
+        from app.services.cloud_providers import groq_chat
+        return await groq_chat(system, prompt, history, timeout=35, max_completion_tokens=650)
+    raise RuntimeError("Provedor TRIAD inválido")
+
 
 
 @router.delete('/micd/converse/{session_id}')
@@ -197,13 +228,13 @@ async def clear_conversation(session_id: str, user_id: str = Depends(identity)):
         memoria_triad.inicializar()
         historico = memoria_triad.carregar(user_id, session_id)
         if historico is None:
-            raise HTTPException(404, 'Sess?o n?o encontrada')
+            raise HTTPException(404, 'Sessão não encontrada')
         _SESSIONS[key] = historico
         _SESSION_LOCKS[key] = asyncio.Lock()
 
     lock = _SESSION_LOCKS[key]
     if lock.locked():
-        raise HTTPException(409, 'Sess?o em processamento')
+        raise HTTPException(409, 'Sessão em processamento')
 
     async with lock:
         memoria_triad.inicializar()
@@ -243,21 +274,32 @@ async def converse(req: ConversationRequest, user_id: str = Depends(identity)):
     session_id = req.session_id or _new_session(user_id)
     key = (user_id, session_id)
     history = _get_session(user_id, session_id)
-    from app.architecture_diagnostics import responder_evolucao, responder_funcoes_do_painel
-    from app.services.pendencias import responder_pendencias
-
-    resposta_local = responder_funcoes_do_painel(req.message) or responder_evolucao(req.message)
-    if resposta_local is None:
-        resposta_local = await asyncio.to_thread(responder_pendencias, user_id, req.message, history or supplied_context)
-    if resposta_local is not None:
-        return {'mode': 'dual', 'session_id': session_id, 'user_id': user_id,
-                'turns': [{'agent': 'Ashley', 'text': resposta_local, 'model': 'servico-local'}],
-                'external_actions': False, 'elapsed_seconds': round(time.perf_counter() - request_started, 3)}
     lock = _SESSION_LOCKS[key]
     if lock.locked():
         raise HTTPException(409, 'Esta sessão já está processando outra conversa')
     async with lock:
+        from app.architecture_diagnostics import responder_evolucao, responder_funcoes_do_painel
+        from app.services.pendencias import responder_pendencias
+
+        resposta_local = responder_funcoes_do_painel(req.message) or responder_evolucao(req.message)
+        if resposta_local is None:
+            resposta_local = await asyncio.to_thread(responder_pendencias, user_id, req.message, history or supplied_context)
+        if resposta_local is not None:
+            transcript = [{'agent': 'Ashley', 'text': resposta_local, 'model': 'servico-local', 'language': 'pt-BR'}]
+            _commit_history(user_id, session_id, history, req.message, transcript)
+            return {'mode': 'dual', 'session_id': session_id, 'user_id': user_id, 'turns': transcript,
+                    'language': 'pt-BR', 'external_actions': False,
+                    'elapsed_seconds': round(time.perf_counter() - request_started, 3)}
         return await _execute_conversation(req, user_id, session_id, history, supplied_context, request_started)
+
+
+def _commit_history(user_id, session_id, history, message, transcript):
+    updated = history + [{'role': 'user', 'content': message},
+                         {'role': 'assistant', 'content': '\n'.join(t['agent'] + ': ' + t['text']
+                          for t in transcript if t['text'])}]
+    # Persist first and do not mutate the cached history if storage fails.
+    memoria_triad.salvar(user_id, session_id, updated)
+    history[:] = updated
 
 
 def _recuperar_primeira_mensagem_usuario(mensagem, historico):
@@ -391,34 +433,58 @@ async def _execute_conversation(req, user_id, session_id, history, supplied_cont
         memoria_longa, int(user_id) if str(user_id).isdecimal() else user_id, req.message, timeout=MEMORY_TIMEOUT_SECONDS
     )
     lembrete = pessoal if pessoal is not None else await asyncio.to_thread(responder_lembrete, user_id, req.message)
-    somente_ashen = bool(re.match(r"^\s*ashen[, ]+(?:responda|contribua)\b", req.message, re.I))
+    somente_ashen = bool(re.match(r"^\s*ashen[, ]+(?:responda|contribua|answer|respond|contribute|responde|contesta)\b", req.message, re.I))
     agentes = ['Ashen'] if somente_ashen else ['Ashley', 'Ashen', 'Ashley', 'Ashen'][:req.turns]
     memoria_exata = _recuperar_primeira_mensagem_usuario(req.message, history)
     codigo_verificacao = _recuperar_codigo_verificacao(req.message, history)
     lembrancas = recuperar_declaracoes(req.message, history) if memoria_exata is None else []
-    social = _resposta_social(req.message)
+    idioma = idioma_conversa(req.language, req.message)
+    social = _resposta_social(req.message) if idioma in ('pt-BR', 'auto') else None
+    if social is None:
+        greeting = resposta_saudacao(req.message, idioma)
+        if greeting:
+            text, idioma = greeting
+            partner = {'en-US': 'Hey! Good to see you here.', 'es-ES': '¡Qué gusto tenerte aquí!'}
+            if idioma in partner:
+                social = {'Ashley': text, 'Ashen': partner[idioma]}
+            else:
+                # For other languages use one greeting rather than repeating it.
+                social = {'Ashley': text, 'Ashen': text}
+                agentes = agentes[:1]
     estilo = _estilo_da_mensagem(req.message)
     fatos = '' if social or lembrete is not None else await asyncio.to_thread(
         contexto_fatos, user_id, req.message
     )
     transcript = []
+    deadline = request_started + 105
+    async def generate(system, prompt, context, cap=45):
+        remaining = min(cap, deadline - time.perf_counter())
+        if remaining <= 0:
+            raise TimeoutError("Prazo TRIAD esgotado")
+        return await asyncio.wait_for(_chat_turn(system, prompt, context), timeout=remaining)
     # Turnos são conduzidos por instruções específicas, e não pelo usuário
     # descrevendo todas as tarefas de uma só vez ao modelo.
     for i, agent in enumerate(agentes):
         if lembrete is not None:
             # Uma única leitura/escrita por pedido, sem pedir ao modelo para adivinhar.
             transcript.append({'agent': agent, 'text': lembrete, 'model': 'personal-facts' if pessoal is not None else 'memoria-compartilhada',
-                               'elapsed_seconds': 0})
+                               'elapsed_seconds': 0, 'language': 'pt-BR'})
             break
         if social:
             transcript.append({'agent': agent, 'text': social[agent], 'model': 'conversa-social',
-                               'elapsed_seconds': 0})
+                               'elapsed_seconds': 0, 'language': idioma if idioma in IDIOMAS else 'pt-BR'})
             if i + 1 == min(len(agentes), 2):
                 break
             continue
         prior = '\n'.join(f"{t['agent']}: {t['text']}" for t in transcript if t['text'])
         common = (
-            f'Você é {agent}, assistente falando diretamente com o usuário em português brasileiro. '
+            f'Você é {agent}, uma IA assistente da Axyntora. '
+            + (f'Idioma obrigatório: {IDIOMAS[idioma][0]}. ' if idioma in IDIOMAS else
+               'Responda no idioma da mensagem atual, considerando o contexto quando ambíguo. ')
+            + 'Converse diretamente com o usuário de modo acolhedor, espontâneo e respeitoso. '
+            'Não finja emoções, experiências humanas, ações ou lembranças inexistentes. '
+            'Ashley é colaborativa e criativa; Ashen é prático e criterioso, sem conflito artificial. '
+            'Em conversa casual, prefira uma reação breve e contextual; evite perguntas genéricas repetidas. '
             'Responda à mensagem atual em linguagem natural, sem recontar a fala do usuário, '
             'sem rótulos nem avaliação de outra resposta. '
             'Para temas abertos, desenvolva uma ideia específica com exemplo ou consequência. '
@@ -460,18 +526,18 @@ async def _execute_conversation(req, user_id, session_id, history, supplied_cont
         )
         turn_started = time.perf_counter()
         try:
-            answer, model = await asyncio.wait_for(
-                chat_local(system, prompt, (history + supplied_context)[-6:]), timeout=110
-            )
+            answer, model = await generate(system, prompt, (history or supplied_context)[-6:], cap=90 if _provider() == "ollama" else 40)
+            answer = limpar_resposta_modelo(answer)
         except Exception as exc:
-            raise HTTPException(503, 'O modelo local não respondeu. Confirme que o Ollama está ativo.') from exc
+            raise HTTPException(503, 'O modelo da TRIAD não respondeu. Confira o provedor configurado.') from exc
         if agent == 'Ashen' and memoria_exata is None and codigo_verificacao is None and _comentario_sobre_ashley(answer):
             try:
-                answer, model = await asyncio.wait_for(
-                    chat_local(common, f"Responda diretamente a esta mensagem do usuário:\n{req.message}\n\n{fatos}",
-                               [item for item in history[-4:] if item['role'] == 'user']),
-                    timeout=30,
+                answer, model = await generate(
+                    common, f"Responda diretamente a esta mensagem do usuário:\n{req.message}\n\n{fatos}",
+                               [item for item in history[-4:] if item['role'] == 'user'],
+                    cap=30,
                 )
+                answer = limpar_resposta_modelo(answer)
             except Exception:
                 answer = ''
             if not answer.strip() or _comentario_sobre_ashley(answer):
@@ -496,8 +562,12 @@ async def _execute_conversation(req, user_id, session_id, history, supplied_cont
                 )
         cleaned = _clean_agent_text(answer[:4000], agent)
         if not cleaned:
-            raise HTTPException(503, 'O modelo local retornou uma resposta vazia.')
-        turn = {'agent': agent, 'text': cleaned, 'model': model,
+            raise HTTPException(503, 'O modelo retornou uma resposta vazia.')
+        if memoria_exata is None and codigo_verificacao is None and not resposta_no_idioma(cleaned, idioma):
+            raise HTTPException(502, 'O modelo não respeitou o sistema de escrita do idioma solicitado.')
+        language = ('pt-BR' if memoria_exata is not None or codigo_verificacao is not None
+                    else detectar_idioma_texto_tts(cleaned, idioma))
+        turn = {'agent': agent, 'text': cleaned, 'model': model, 'language': language,
                 'elapsed_seconds': round(time.perf_counter() - turn_started, 3)}
         if agent == 'Ashen':
             reference = _clean_agent_text(cleaned, 'Ashley')
@@ -514,17 +584,14 @@ async def _execute_conversation(req, user_id, session_id, history, supplied_cont
             if reference != cleaned or (prior_words and words == prior_words) or near_echo:
                 turn.update(text='', status='repetido')
         transcript.append(turn)
-    history.append({'role':'user', 'content':req.message})
-    history.append({'role':'assistant', 'content':'\n'.join(t['agent'] + ': ' + t['text'] for t in transcript if t['text'])[:1500]})
-    memoria_triad.inicializar()
-    memoria_triad.salvar(user_id, session_id, history)
+    _commit_history(user_id, session_id, history, req.message, transcript)
     if any(t.get('status') in {'repetido', 'indisponivel'} for t in transcript):
         try:
             await asyncio.to_thread(_registrar_qualidade_dual, user_id)
         except Exception:
             import logging
             logging.getLogger(__name__).exception('Falha ao registrar sinal de qualidade do chat dual')
-    return {'mode':'dual', 'session_id':session_id, 'turns': transcript, 'user_id':user_id, 'external_actions':False,
+    return {'mode':'dual', 'session_id':session_id, 'turns': transcript, 'language': idioma, 'user_id':user_id, 'external_actions':False,
             'elapsed_seconds': round(time.perf_counter() - request_started, 3)}
 
 

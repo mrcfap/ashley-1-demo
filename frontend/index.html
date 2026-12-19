@@ -498,10 +498,11 @@ $('toggleDual').onclick=()=>{
 };
 async function dualChat(message,{playMusic=false}={}){
  const generation=voiceGeneration;
+ const language=i18n.language;
  const pedidoComite=message.match(/^comit[eê]\s*:\s*(.+)$/is);
  const data=await jsonFetch('/api/v1/triad/micd/converse',{
   method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({message:pedidoComite?pedidoComite[1]:message,turns:pedidoComite?4:2,session_id:dualSession,context:dualSession?[]:dualContext})
+  body:JSON.stringify({message:pedidoComite?pedidoComite[1]:message,turns:pedidoComite?4:2,session_id:dualSession,context:dualSession?[]:dualContext,language})
  });
  if(data.model==='consentimento-verificado')window.dispatchEvent(new Event('conexao-atualizada'));
  if(data.youtube_url){
@@ -519,7 +520,7 @@ async function dualChat(message,{playMusic=false}={}){
   else if(turn.status==='indisponivel')add('Ashen não conseguiu responder a esta mensagem.','system');
   else add(turn.agent+': '+turn.text);
  }
- void speakDualTurns(data.turns,generation,'pt-BR').catch(()=>{});
+ void speakDualTurns(data.turns,generation,data.language||language).catch(()=>{});
 }
 async function speakDualTurns(turns,generation,language,localOnly=false){
  if(!dualMode||!$('audio').checked||generation!==voiceGeneration)return;
@@ -528,7 +529,7 @@ async function speakDualTurns(turns,generation,language,localOnly=false){
  for(const turn of turns){
   if(!dualMode||queueGeneration!==voiceGeneration||!$('audio').checked)return;
   if(!['repetido','indisponivel'].includes(turn.status)&&turn.text&&['Ashley','Ashen'].includes(turn.agent)){
-   await speak(turn.text,false,language,turn.agent,queueGeneration,localOnly);
+   await speak(turn.text,false,turn.language||language,turn.agent,queueGeneration,localOnly);
   }
  }
 }

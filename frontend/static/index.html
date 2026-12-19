@@ -329,10 +329,11 @@ $('toggleDual').onclick=()=>{
 };
 async function dualChat(message){
  const generation=voiceGeneration;
+ const language=i18n.language;
  const pedidoComite=message.match(/^comit[eê]\s*:\s*(.+)$/is);
  const data=await jsonFetch('/api/v1/triad/micd/converse',{
   method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({message:pedidoComite?pedidoComite[1]:message,turns:pedidoComite?4:2,session_id:dualSession,context:dualSession?[]:dualContext})
+  body:JSON.stringify({message:pedidoComite?pedidoComite[1]:message,turns:pedidoComite?4:2,session_id:dualSession,context:dualSession?[]:dualContext,language})
  });
  dualSession=data.session_id;
  dualContext=[];
@@ -347,7 +348,7 @@ async function dualChat(message){
  for(const turn of data.turns){
   if(!dualMode||queueGeneration!==voiceGeneration||!$('audio').checked)return;
   if(turn.status!=='repetido'&&turn.text&&['Ashley','Ashen'].includes(turn.agent)){
-   await speak(turn.text,false,'pt-BR',turn.agent,queueGeneration);
+   await speak(turn.text,false,turn.language||data.language||language,turn.agent,queueGeneration);
   }
  }
 }
