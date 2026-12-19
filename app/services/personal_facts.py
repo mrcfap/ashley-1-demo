@@ -10,7 +10,7 @@ def norm(s):
 
 SLOTS = {
     'cachorro': ('cachorro', 'cao', 'pet', 'animal de estimacao', 'nome cachorro', 'nome do cachorro', 'nome do meu cachorro', 'nome do cao', 'meu cachorro', 'meu cao', 'animal estimacao', 'pet usuario', 'cachorro usuario', 'nome do animal de estimacao'),
-    'pseudonimo': ('pseudonimo', 'pseudonimo literario', 'nome artistico', 'nome de autor', 'meu pseudonimo', 'pseudonimo usuario', 'nome autor'),
+    'pseudonimo': ('pseudonimo', 'pseudonimo literario', 'nome artistico', 'nome de autor', 'meu pseudonimo', 'pseudonimo usuario', 'nome autor', 'nome literario', 'nome de escritor', 'nome de publicacao', 'pseudonimo de autor', 'nome autoral', 'autor pseudonimo'),
     'time': ('time', 'time do coracao', 'time favorito', 'clube de futebol', 'clube', 'meu time', 'time coracao', 'time usuario'),
     'obras': ('obras', 'livros', 'minhas obras', 'meus livros', 'bibliografia', 'titulos publicados',
               'obras publicadas', 'livros publicados', 'obras literarias', 'livros de minha autoria'),
@@ -39,7 +39,7 @@ def clean_value(slot, value):
     value = re.sub(r'^(?:o |a )?(?:meu |minha |seu |sua )?(?:cachorro|cão|pet|pseudônimo(?: literário)?|time(?: do coração)?)\s+(?:se chama|é|e)\s+', '', value, flags=re.I)
     if not re.fullmatch(r'[\wÀ-ÿ]+(?:[ -][\wÀ-ÿ]+){0,5}', value) or len(value)>80:
         return None
-    if norm(value) in {'nao sei','desconhecido','nao informado','nenhum','nao consta'}:
+    if norm(value) in {'nao sei','desconhecido','nao informado','nenhum','nao consta','qual','qual e','quem','nome','cachorro','pet'}:
         return None
     return value
 
@@ -52,7 +52,7 @@ _WRITE = re.compile(
     re.I,
 )
 _PROFILE = re.compile(
-    r'(?:(?:me (?:diz|diga) )?o que (?:voce|vc) sabe (?:de|sobre) mim|'
+    r'(?:(?:fale|fala|conte|escreva|descreva|diga) (?:um pouco )?(?:sobre mim|minha historia|minha biografia)|(?:me (?:diz|diga) )?o que (?:voce|vc|voces) sabe(?:m)? (?:de|sobre) mim|'
     r'(?:cheque|verifique|consulte|mostre) (?:novamente )?(?:as )?minhas informacoes(?: que estao ai)?)'
 )
 _WORKS = re.compile(r'(?:quais (?:sao )?(?:os |as )?(?:meus livros|minhas obras)(?: publicad[oa]s)?|quais (?:livros|obras) eu (?:escrevi|publiquei)|liste (?:meus livros|minhas obras))')
@@ -74,6 +74,53 @@ def explicit_pet_name(message):
     return clean_value("cachorro", m[1]) if m else None
 
 
+def account_profile(uid):
+    try:
+        from app.security.auth import profile
+        return profile(uid)
+    except Exception:
+        return {}
+
+
+def owner_verified(uid, account):
+    from app.security.auth import is_evolution_owner
+    return is_evolution_owner(uid, account)
+
+
+def configured_owner_alias(uid):
+    import os
+    value = clean_value("pseudonimo", os.getenv("ASHLEY_EVOLUTION_OWNER_PEN_NAME", ""))
+    return value if value and owner_verified(uid, account_profile(uid)) else None
+
+
+def confirmed_facts(store, uid):
+    facts = list(store.fatos_confirmados(uid))
+    try:
+        from app.services.memoria_episodica import fatos_vigentes
+        keys = {slot_for(r["chave"]) or norm(r["chave"]) for r in facts}
+        facts.extend(r for r in fatos_vigentes(uid) if (slot_for(r["chave"]) or norm(r["chave"])) not in keys)
+    except Exception:
+        logging.getLogger("ashley.chat").warning("Memória episódica indisponível")
+    return facts
+
+
+def profile_context(store, uid, message):
+    """Bounded shared account context. No third-party search or inferred identity."""
+    user = account_profile(uid)
+    lines = ["Nome cadastrado: " + str(user["full_name"])[:120]] if user.get("full_name") else []
+    if owner_verified(uid, user):
+        lines.append("Conta autenticada do proprietário da Axyntora; aprovação de melhorias permitida.")
+        alias = configured_owner_alias(uid)
+        if alias:
+            lines.append("Pseudônimo informado pelo proprietário: " + alias)
+    q = norm(message)
+    relevant = re.search(r"\b(mim|meu|minha|meus|minhas|lembra|memoria|criador|proprietario|autor|pseudonimo|quem|eu|sobre mim)\b", q)
+    if relevant:
+        for row in confirmed_facts(store, uid)[:16]:
+            lines.append(str(row["chave"])[:80]+": "+str(row["conteudo"])[:250])
+    return "\n".join(lines)[:4000]
+
+
 def _resolve_legacy(store, uid, message):
     q = norm(message)
     pet = explicit_pet_name(message)
@@ -82,6 +129,12 @@ def _resolve_legacy(store, uid, message):
         if any(r['chave']=='cachorro' and r['conteudo']==pet for r in store.fatos_confirmados(uid)):
             return f'Registrei: seu cachorro se chama {pet}.'
         return 'Não consegui confirmar a gravação.'
+    alias = re.fullmatch(r"(.{2,80}?) (?:é|e) (?:o )?meu (?:pseudônimo(?: literário)?|nome (?:de autor|literário))[.!]?", message.strip(), re.I)
+    if alias and '?' not in message:
+        value = clean_value("pseudonimo", alias[1])
+        if value:
+            store.guardar(uid, 'fato_pessoal_confirmado', 'pseudonimo', value, 1, 1)
+            return f'Registrei: seu pseudônimo literário é {value}.'
     write = _WRITE.fullmatch(message.strip())
     if write and '?' not in message:
         slot = slot_for(write[1]); value = clean_value(slot, write[2])
@@ -107,7 +160,7 @@ def _resolve_legacy(store, uid, message):
     for s in ([slot] if slot else SLOTS):
         consulta = {'obras': 'obras livros bibliografia', 'pseudonimo': 'pseudonimo autor escritor'}.get(s, s)
         # Confirmed facts must not be displaced by the relevance cut-off of generic retrieval.
-        confirmed = store.fatos_confirmados(uid)
+        confirmed = confirmed_facts(store, uid)
         exact = next((clean_value(s, r['conteudo']) for r in confirmed
                       if slot_for(r['chave']) == s and clean_value(s, r['conteudo'])), None)
         if exact:
@@ -137,6 +190,10 @@ def _resolve_legacy(store, uid, message):
         if valid:
             valid.sort(reverse=True)
             candidates[s] = valid[0][2]
+        elif s == "pseudonimo":
+            owner_alias = configured_owner_alias(uid)
+            if owner_alias:
+                candidates[s] = owner_alias
     if slot:
         return f'{LABEL[slot]} {candidates[slot]}.' if slot in candidates else 'Não encontrei esse fato em um registro estruturado da sua conta.'
     matches = [s for s,v in candidates.items() if norm(v)==reverse[1]]
@@ -188,8 +245,12 @@ def resolve(store, uid, message):
     if legacy is not None:
         return legacy
     raw = message.strip()
+    memory_query = re.fullmatch(r"(?:pesquise|busque|procure|consulte) (?:em|na|nas) (?:sua |minha |suas |minhas )?mem[oó]rias? (?:sobre |por )?(.+?)[?!]?", raw, re.I)
+    if memory_query:
+        answer = _resolve_legacy(store, uid, "Quem é " + memory_query[1])
+        return answer or "Não encontrei uma relação confirmada na memória desta conta."
     if _PROFILE.fullmatch(norm(raw)):
-        rows = store.fatos_confirmados(uid)
+        rows = confirmed_facts(store, uid)
         fatos = {
             slot_for(row['chave']) or row['chave']: row['conteudo']
             for row in reversed(rows)
@@ -200,10 +261,24 @@ def resolve(store, uid, message):
                 prefix = f'{LABEL[slot]} '
                 if statement and statement.startswith(prefix):
                     fatos[slot] = statement.removeprefix(prefix).removesuffix('.')
+        conta = account_profile(uid)
+        if conta.get("full_name"):
+            fatos = {"nome cadastrado": str(conta["full_name"])[:120], **fatos}
+        if owner_verified(uid, conta):
+            fatos["papel na Axyntora"] = "proprietário autenticado, responsável pela aprovação de melhorias"
+        if hasattr(store, "panorama_autobiografico"):
+            allowed = {"preferencia", "preferencias", "perfil", "perfil pessoal", "biografia", "identidade", "formacao", "profissao", "projeto", "objetivo", "hobby", "fato pessoal confirmado"}
+            for row in store.panorama_autobiografico(uid, 30):
+                if norm(row.get("categoria")) not in allowed:
+                    continue
+                key = slot_for(row["chave"]) or row["chave"]
+                if key not in fatos and str(row["conteudo"]).strip():
+                    fatos[key] = str(row["conteudo"])[:250]
         if not fatos:
             return 'Não encontrei fatos pessoais registrados na memória desta conta.'
-        return 'Encontrei estes fatos na memória da sua conta:\n' + '\n'.join(
-            f'{key.capitalize()}: {value}' for key, value in list(fatos.items())[:20]
+        labels = {"cachorro":"Cachorro", "pseudonimo":"Pseudônimo literário", "time":"Time", "obras":"Obras"}
+        return 'Pelo cadastro e pelos registros da sua conta, encontrei estas informações sobre você:\n' + '\n'.join(
+            f'{labels.get(key, str(key).replace("_", " ").capitalize())}: {value}' for key, value in list(fatos.items())[:20]
         )
     write = re.fullmatch(r'(?:guarde|registre|corrija|lembre que)\s+(?:o |a )?(?:meu|minha)\s+([^?\n]{1,80}?)\s+(?:é|e|se chama)\s+([^?\n]{1,240}?)[.!]?', raw, re.I)
     if write:
@@ -220,7 +295,7 @@ def resolve(store, uid, message):
     reverse = re.fullmatch(r'quem e (.+)', q)
     if not (direct or reverse):
         return None
-    rows = store.fatos_confirmados(uid)
+    rows = confirmed_facts(store, uid)
     if direct:
         key = direct[1]
         for r in rows:

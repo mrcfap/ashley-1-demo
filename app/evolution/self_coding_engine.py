@@ -1,12 +1,12 @@
 from __future__ import annotations
-import ast, difflib, hashlib, json, os, re, shutil, subprocess, sys
+import ast, difflib, hashlib, json, os, re, shutil, subprocess, sys, uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 PROTECTED_PARTS = {
     ".git", ".env", ".venv", "venv", "__pycache__", "data",
     ".ashley_backups", ".ashley_evolution_workspaces",
-    ".ashley_agent_missions", "perfis_faciais", "logs",
+    ".ashley_agent_missions", "perfis_faciais", "logs", "uploads", "generated", "backup_legado",
 }
 PROTECTED_FILES = {".env", "ashley.db"}
 HIGH_RISK_HINTS = ("auth","login","senha","password","secret","token","permission","permiss",
@@ -106,16 +106,23 @@ class SelfCodingEngine:
         proposta_id = str(proposta_id)
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", proposta_id):
             raise ValueError("Identificador de proposta inválido.")
-        destino = self.workspace_root / f"{proposta_id}_{self._now()}"
+        destino = self.workspace_root / f"{proposta_id}_{self._now()}_{uuid.uuid4().hex[:8]}"
         ignore = shutil.ignore_patterns(
             ".git", ".venv", "venv", "__pycache__",
             ".ashley_evolution_workspaces", ".ashley_backups",
-            ".ashley_agent_missions", "perfis_faciais", "logs", "data", "generated", "uploads",
-            "backup_legado", "env.txt", "*.log", "*.backup*", "*.bak*", "*.pem", "*.key",
+            ".ashley_agent_missions", "perfis_faciais", "logs", "uploads", "generated", "backup_legado", "data", "generated", "uploads",
+            "backup_legado", "Evidencias", "auditoria", ".pytest_cache", ".ashley_evolution_reviews", "env.txt", "*.log", "*.backup*", "*.bak*", "*.pem", "*.key",
             ".env*", "*.db", "*.sqlite", "*.sqlite3", "*.npz",
             "*.wal", "*.shm"
         )
-        shutil.copytree(self.project_root, destino, ignore=ignore, symlinks=True)
+        def safe_ignore(directory, names):
+            excluded = set(ignore(directory, names))
+            for name in names:
+                candidate = Path(directory) / name
+                if candidate.is_symlink() or candidate.resolve() == self.workspace_root:
+                    excluded.add(name)
+            return excluded
+        shutil.copytree(self.project_root, destino, ignore=safe_ignore, symlinks=True)
         (destino/".ashley_workspace.json").write_text(json.dumps({
             "proposta_id": proposta_id, "origem": str(self.project_root),
             "criado_em": datetime.now(timezone.utc).isoformat(), "estado":"SANDBOX"
@@ -129,6 +136,34 @@ class SelfCodingEngine:
         if any(str(a).replace(chr(92),"/").startswith(("app/API/","app/core/")) for a in arquivos):
             return "MEDIO"
         return "BAIXO"
+
+    @staticmethod
+    def _risk_flags(source):
+        tree = ast.parse(source)
+        flags = set()
+        network_or_process = {"subprocess", "socket", "requests", "httpx", "urllib", "ftplib", "paramiko", "ctypes", "multiprocessing"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                flags.update("import:"+a.name.split(".")[0] for a in node.names if a.name.split(".")[0] in network_or_process)
+            elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in network_or_process:
+                flags.add("import:"+node.module.split(".")[0])
+            elif isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name) and node.func.id in {"eval","exec","compile","__import__","open"}:
+                    flags.add("call:"+node.func.id)
+                if isinstance(node.func, ast.Attribute) and node.func.attr in {"system","popen","spawn","run","Popen","unlink","rmtree","write_text","write_bytes","connect","urlopen"}:
+                    flags.add("attribute:"+node.func.attr)
+        return flags
+
+    def avaliar_candidato(self, rel, source):
+        rel = self._safe_relative(rel)
+        original = (self.project_root / rel).resolve()
+        if not original.is_relative_to(self.project_root):
+            raise ValueError("Caminho de origem inválido.")
+        previous = self._risk_flags(original.read_text(encoding="utf-8")) if original.is_file() else set()
+        added = sorted(self._risk_flags(source) - previous)
+        return {"ok": not added, "novos_indicadores_risco": added,
+                "sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+                "isolamento": "analise_estatica_heuristica_sem_execucao", "garantia_isolamento_os": False}
 
     def aplicar_conteudo_candidato(self, workspace, rel, novo_conteudo):
         workspace = self._validar_workspace(workspace)
@@ -144,7 +179,9 @@ class SelfCodingEngine:
         if len(novo_conteudo) > 500_000:
             raise ValueError("Candidato excede limite.")
         if alvo.suffix == ".py":
-            ast.parse(novo_conteudo)
+            review = self.avaliar_candidato(rel, novo_conteudo)
+            if not review["ok"]:
+                raise PermissionError("Candidato exige revisão manual de segurança: "+", ".join(review["novos_indicadores_risco"]))
         alvo.write_text(novo_conteudo, encoding="utf-8")
         return {"ok":True, "arquivo":str(rel).replace(chr(92),"/"),
                 "sha256":self._hash(alvo)}
@@ -174,10 +211,21 @@ class SelfCodingEngine:
             if not p.resolve().is_relative_to(workspace):
                 continue
             try:
-                ast.parse(p.read_text(encoding="utf-8")); n += 1
+                source = p.read_text(encoding="utf-8")
+                ast.parse(source); n += 1
+                rel = p.relative_to(workspace)
+                original = self.project_root / rel
+                if not original.is_file() or self._hash(p) != self._hash(original):
+                    review = self.avaliar_candidato(rel, source)
+                    if not review["ok"]:
+                        erros.append({"arquivo":str(rel),"erro":"Indicadores de risco: "+", ".join(review["novos_indicadores_risco"])})
             except Exception as e:
                 erros.append({"arquivo":str(p), "erro":str(e)})
-        return {"ok":not erros, "arquivos_verificados":n, "erros":erros}
+        for link in workspace.rglob("*"):
+            if link.is_symlink():
+                erros.append({"arquivo":str(link.relative_to(workspace)), "erro":"Link simbólico não permitido"})
+        return {"ok":not erros, "arquivos_verificados":n, "erros":erros,
+                "politica":"validacao_estatica_e_risco_heuristico", "garantia_isolamento_os":False}
 
     def executar_testes(self, workspace, comandos=None, timeout=90):
         workspace = self._validar_workspace(workspace)
@@ -230,6 +278,8 @@ class SelfCodingEngine:
     def promover(self, workspace, arquivos, autorizado=False, risco="MEDIO"):
         if not autorizado:
             raise PermissionError("Promocao exige autorizacao explicita.")
+        if os.getenv("RENDER") or os.getenv("ASHLEY_ENV", "").lower() in {"production", "prod"}:
+            raise PermissionError("Promoção em produção exige publicação versionada e aprovação externa.")
 
         if str(risco).upper() in {"ALTO", "CRITICO"}:
             raise PermissionError("Risco elevado nao pode ser promovido.")
@@ -258,6 +308,8 @@ class SelfCodingEngine:
 
             if not src.is_file():
                 raise FileNotFoundError(src)
+            if (workspace / rel).is_symlink() or not self.avaliar_candidato(rel, src.read_text(encoding="utf-8"))["ok"]:
+                raise PermissionError("Candidato contém indicadores de risco que exigem revisão manual.")
 
             if dst.exists() and not dst.is_file():
                 raise ValueError("Destino nao e arquivo.")

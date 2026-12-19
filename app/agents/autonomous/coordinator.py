@@ -57,7 +57,7 @@ class CodingCoordinator:
         allowed = set(data['files'])
         for rel, content in changes.items():
             rel = str(self.engine._safe_relative(rel))
-            if allowed and rel not in allowed:
+            if not allowed or rel not in allowed:
                 raise ValueError('Arquivo fora do escopo autorizado')
             if not isinstance(content, str) or len(content) > 250_000:
                 raise ValueError('Conteúdo inválido ou excessivo')
@@ -70,6 +70,11 @@ class CodingCoordinator:
         # Somente validação sintática; testes de código não confiável exigem isolamento externo.
         syntax = self.engine.validar_python(workspace)
         report = {'risk': risk, 'syntax': syntax, 'diffs': diffs,
+                  'static_checks_passed': syntax['ok'],
+                  'functional_tests_executed': False, 'os_isolation_verified': False,
+                  'candidate_execution_allowed': False, 'owner_approval_required': True,
+                  'candidate_hashes': {rel: self.engine.avaliar_candidato(rel, content)['sha256']
+                                       for rel, content in changes.items()},
                   'agents': {r: 'papel disponível para integração' for r in self.ROLES},
                   'production_modified': False,
                   'next_step': 'Revisão humana e testes em sandbox isolado antes de promover'}
