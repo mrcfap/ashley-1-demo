@@ -88,6 +88,17 @@ def checked(fn, *args):
         raise HTTPException(422, str(exc)) from None
 
 
+@router.get('/sandbox')
+def sandbox_status(uid: str = Depends(owner)):
+    return {'mode': 'static_workspace', 'candidate_execution': False,
+            'functional_tests_executed': False, 'os_isolation_verified': False,
+            'network_execution': False, 'production_write': False,
+            'owner_approval_required': True,
+            'controls': ['scope_validation', 'private_file_exclusion', 'symlink_rejection',
+                         'syntax_validation', 'heuristic_risk_review', 'candidate_sha256'],
+            'next_step': 'Executor externo isolado para testes funcionais de código candidato.'}
+
+
 @router.post('/plan')
 def plan(data: PlanIn, uid: str = Depends(owner)):
     return checked(plan_checked, data.goal, data.files)
