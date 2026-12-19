@@ -285,7 +285,7 @@ function renderPersonaMessages(){
  const items=personaMessages[conversationKey()];
  if(!items.length){
   const intro=document.createElement('div');intro.className='message assistant';
-  intro.textContent=dualMode?'Ashley e Ashen · Faça uma pergunta para os dois. Use o chat individual para pedir ações a uma ferramenta.':accountFirstName&&i18n.language==='pt-BR'?`Olá, ${accountFirstName}! Como vai?`:t('welcome',visiblePersona);
+  intro.textContent=dualMode?({'en-US':'Ashley and Ashen · Chat, analyse files and use tools together.','es-ES':'Ashley y Ashen · Conversa, analiza archivos y utiliza herramientas con ambos.'}[i18n.language]||'Ashley e Ashen · Converse, analise arquivos e utilize ferramentas com os dois.'):accountFirstName&&i18n.language==='pt-BR'?`Olá, ${accountFirstName}! Como vai?`:t('welcome',visiblePersona);
   container.appendChild(intro);
  }else for(const item of items){
   const d=document.createElement('div');d.className='message '+item.role;d.textContent=item.text;
@@ -338,8 +338,9 @@ async function dualChat(message){
  dualSession=data.session_id;
  dualContext=[];
  for(const turn of data.turns){
-  if(turn.status==='repetido')add('Ashen repetiu a fala anterior e não apresentou uma contribuição própria.','system');
-  else if(turn.status==='indisponivel')add('Ashen não conseguiu responder a esta mensagem.','system');
+  if(!['Ashley','Ashen'].includes(turn.agent))continue;
+  if(turn.status==='repetido')add(turn.agent+' não apresentou uma contribuição própria.','system');
+  else if(turn.status==='indisponivel')add(turn.agent+' não conseguiu responder a esta mensagem.','system');
   else add(turn.agent+': '+turn.text);
  }
  if(!$('audio').checked||generation!==voiceGeneration)return;
@@ -457,9 +458,12 @@ function localVoice(text, persona, language){
  const voices=synth.getVoices();
  const matching=voices.filter(v=>v.lang.toLowerCase()===utterance.lang.toLowerCase() ||
   (!['zh-CN','zh-HK'].includes(utterance.lang)&&v.lang.toLowerCase().split('-')[0]===utterance.lang.toLowerCase().split('-')[0]));
- const female=/francisca|maria|luciana|camila|helena|fernanda|female|feminina/i;
- const male=/antonio|antônio|daniel|ricardo|felipe|paulo|male|masculina/i;
- const choice=matching.find(v=>v.lang.toLowerCase()===utterance.lang.toLowerCase()&&(persona==='Ashley'?female:male).test(v.name))||matching.find(v=>v.lang.toLowerCase()===utterance.lang.toLowerCase())||matching[0];
+ const female=/\b(?:francisca|maria|luciana|camila|helena|fernanda|female|feminina|jenny|zira|samantha|elvira|monica|mónica|denise|katja)\b/i;
+ const male=/\b(?:antonio|antônio|daniel|ricardo|felipe|paulo|male|masculina|guy|david|mark|alvaro|álvaro|jorge|henri|conrad)\b/i;
+ const identityPattern=persona==='Ashley'?female:male;
+ const oppositePattern=persona==='Ashley'?male:female;
+ const identified=matching.filter(v=>identityPattern.test(v.name)&&!oppositePattern.test(v.name));
+ const choice=identified.find(v=>v.lang.toLowerCase()===utterance.lang.toLowerCase())||identified[0]||(!dualMode?matching.find(v=>v.lang.toLowerCase()===utterance.lang.toLowerCase())||matching[0]:null);
  if(!choice){add(t('voiceUnavailable'),'system');setState('Pronta');return}
  if(choice)utterance.voice=choice;
  return new Promise(resolve=>{
@@ -565,6 +569,8 @@ async function speak(text, force=false, language=i18n.language, persona=$('perso
    finally{clearTimeout(timer)}
    if(generation!==voiceGeneration)return;
    if(!r.ok){let d={};try{d=await r.json()}catch{};throw Error(detail(d,'Erro ao gerar voz'))}
+   const statedPersona=r.headers.get('X-Axyntora-Persona');
+   if(statedPersona&&statedPersona!==persona)throw Error('Identidade da voz divergente');
    const blob=await r.blob();
    if(generation!==voiceGeneration)return;
    if(!blob.type.startsWith('audio/')&&blob.type!=='application/octet-stream')throw Error('Formato de áudio inesperado');
@@ -607,7 +613,7 @@ async function chat(msg){
  const p=$('persona').value;
  const language=i18n.language;
  const data=await jsonFetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:msg,persona:p,user_id:USER_ID,history:histories[p],language})});
- const ans=answerOf(data); if(p!==visiblePersona){personaMessages[p].push({text:ans,role:'assistant'})}else add(ans); histories[p].push({role:'user',content:msg},{role:'assistant',content:ans}); histories[p]=histories[p].slice(-16); if(p===visiblePersona&&language===i18n.language)speak(ans,false,data.language||language);
+ const ans=answerOf(data); if(p!==visiblePersona){personaMessages[p].push({text:ans,role:'assistant'})}else add(ans); histories[p].push({role:'user',content:msg},{role:'assistant',content:ans}); histories[p]=histories[p].slice(-16); if(p===visiblePersona&&language===i18n.language)speak(ans,false,data.language||language,p);
 }
 
 async function analyzeFile(prompt){
@@ -619,7 +625,6 @@ async function analyzeFile(prompt){
 $('form').onsubmit=async e=>{
  e.preventDefault(); if(busy)return; const msg=$('message').value.trim();
  if(!msg&&!selectedFile)return;
- if(dualMode&&selectedFile){add('Para enviar um arquivo, volte à conversa individual.','system');return}
  if(msg)add(msg,'user'); if(selectedFile)add(`📎 ${selectedFile.name}`,'user');
  $('message').value=''; busy=true;$('send').disabled=true;setState(selectedFile?'Analisando':'Pensando');
  try{if(selectedFile)await analyzeFile(msg);else await chat(msg)}catch(err){add(i18n.language==='pt-BR'?'Erro: '+err.message:t('error'),'system');setState('Erro')}

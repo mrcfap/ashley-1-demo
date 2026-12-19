@@ -370,7 +370,7 @@ let busy=false, selectedFile=null, modalMode=null, currentAudio=null, currentAud
 const histories={Ashley:[],Ashen:[]};
 // Isolamento da interface: cada persona tem sua própria lista de mensagens.
 const personaMessages={Ashley:[],Ashen:[],Dupla:[]};
-let dualMode=false, dualSession=null, dualContext=[];
+let dualMode=false, dualSession=null, dualContext=[], dualToolContext="";
 const conversationKey=()=>dualMode?'Dupla':visiblePersona;
 const attachmentStatus={};
 const visualContext={}; // In-memory for this conversation only; never stored across accounts.
@@ -449,7 +449,7 @@ function renderPersonaMessages(){
  const items=personaMessages[conversationKey()];
  if(!items.length){
   const intro=document.createElement('div');intro.className='message assistant';
-  intro.textContent=dualMode?'Ashley e Ashen · Faça uma pergunta para os dois. Use o chat individual para pedir ações a uma ferramenta.':accountFirstName&&i18n.language==='pt-BR'?`Olá, ${accountFirstName}! Como vai?`:t('welcome',visiblePersona);
+  intro.textContent=dualMode?({'en-US':'Ashley and Ashen · Chat, analyse files and use tools together.','es-ES':'Ashley y Ashen · Conversa, analiza archivos y utiliza herramientas con ambos.'}[i18n.language]||'Ashley e Ashen · Converse, analise arquivos e utilize ferramentas com os dois.'):accountFirstName&&i18n.language==='pt-BR'?`Olá, ${accountFirstName}! Como vai?`:t('welcome',visiblePersona);
   container.appendChild(intro);
  }else for(const item of items){
   const d=document.createElement('div');d.className='message '+item.role;d.textContent=item.text;
@@ -467,7 +467,7 @@ function novaConversa(){
  if(dualMode){
   dualSession=null;
   dualContext=[];
-  personaMessages.Dupla=[];
+  personaMessages.Dupla=[];dualToolContext="";
  }else{
   for(const item of personaMessages[visiblePersona]){if(item.preview)URL.revokeObjectURL(item.preview);if(item.originalPreview)URL.revokeObjectURL(item.originalPreview)}
   histories[visiblePersona]=[];
@@ -502,7 +502,7 @@ async function dualChat(message,{playMusic=false}={}){
  const pedidoComite=message.match(/^comit[eê]\s*:\s*(.+)$/is);
  const data=await jsonFetch('/api/v1/triad/micd/converse',{
   method:'POST',headers:{'Content-Type':'application/json'},
-  body:JSON.stringify({message:pedidoComite?pedidoComite[1]:message,turns:pedidoComite?4:2,session_id:dualSession,context:dualSession?[]:dualContext,language})
+  body:JSON.stringify({message:pedidoComite?pedidoComite[1]:message,turns:pedidoComite?4:2,session_id:dualSession,context:dualSession?[]:dualContext,language,tool_context:typeof dualToolContext==="string"?dualToolContext:""})
  });
  if(data.model==='consentimento-verificado')window.dispatchEvent(new Event('conexao-atualizada'));
  if(data.youtube_url){
@@ -516,8 +516,9 @@ async function dualChat(message,{playMusic=false}={}){
  dualSession=data.session_id;
  dualContext=[];
  for(const turn of data.turns){
-  if(turn.status==='repetido')add('Ashen repetiu a fala anterior e não apresentou uma contribuição própria.','system');
-  else if(turn.status==='indisponivel')add('Ashen não conseguiu responder a esta mensagem.','system');
+  if(!['Ashley','Ashen'].includes(turn.agent))continue;
+  if(turn.status==='repetido')add(turn.agent+' não apresentou uma contribuição própria.','system');
+  else if(turn.status==='indisponivel')add(turn.agent+' não conseguiu responder a esta mensagem.','system');
   else add(turn.agent+': '+turn.text);
  }
  void speakDualTurns(data.turns,generation,data.language||language).catch(()=>{});
@@ -614,6 +615,7 @@ function renderAttachment(container,item){
 }
 function addArtifact(text,conversation,attachment){
  const item={text,role:'assistant',...attachment};
+ if(conversation==='Dupla'&&item.role!=='system')dualToolContext=String(text).slice(0,3500);
  personaMessages[conversation].push(item);
  if(conversation===conversationKey())renderPersonaMessages();
 }
@@ -733,9 +735,12 @@ function localVoice(text, persona, language, localOnly=false){
  const voices=synth.getVoices().filter(voice=>!localOnly||voice.localService);
  const matching=voices.filter(v=>v.lang.toLowerCase()===utterance.lang.toLowerCase() ||
   (!['zh-CN','zh-HK'].includes(utterance.lang)&&v.lang.toLowerCase().split('-')[0]===utterance.lang.toLowerCase().split('-')[0]));
- const female=/francisca|maria|luciana|camila|helena|fernanda|female|feminina/i;
- const male=/antonio|antônio|daniel|ricardo|felipe|paulo|male|masculina/i;
- const choice=matching.find(v=>v.lang.toLowerCase()===utterance.lang.toLowerCase()&&(persona==='Ashley'?female:male).test(v.name))||matching.find(v=>v.lang.toLowerCase()===utterance.lang.toLowerCase())||matching[0];
+ const female=/\b(?:francisca|maria|luciana|camila|helena|fernanda|female|feminina|jenny|zira|samantha|elvira|monica|mónica|denise|katja)\b/i;
+ const male=/\b(?:antonio|antônio|daniel|ricardo|felipe|paulo|male|masculina|guy|david|mark|alvaro|álvaro|jorge|henri|conrad)\b/i;
+ const identityPattern=persona==='Ashley'?female:male;
+ const oppositePattern=persona==='Ashley'?male:female;
+ const identified=matching.filter(v=>identityPattern.test(v.name)&&!oppositePattern.test(v.name));
+ const choice=identified.find(v=>v.lang.toLowerCase()===utterance.lang.toLowerCase())||identified[0]||(!dualMode?matching.find(v=>v.lang.toLowerCase()===utterance.lang.toLowerCase())||matching[0]:null);
  if(!choice){add(t('voiceUnavailable'),'system');setState('Pronta');return}
  if(choice)utterance.voice=choice;
  return new Promise(resolve=>{
@@ -838,6 +843,8 @@ async function speak(text, force=false, language=i18n.language, persona=$('perso
    const timeout=setTimeout(()=>controller.abort(),35000);
    let r; try{r=await fetch(endpoint('/tts'),{method:'POST',body:fd,signal:controller.signal})}finally{clearTimeout(timeout)}
    if(!r.ok){let d={};try{d=await r.json()}catch{};throw Error(detail(d,'Erro ao gerar voz'))}
+   const statedPersona=r.headers.get('X-Axyntora-Persona');
+   if(statedPersona&&statedPersona!==persona)throw Error('Identidade da voz divergente');
    const blob=await r.blob();
    if(!blob.type.startsWith('audio/')&&blob.type!=='application/octet-stream')throw Error('Formato de áudio inesperado');
    return blob;
@@ -918,10 +925,10 @@ async function chat(msg,{playMusic=false}={}){
   const ans=answerOf(data);
   addArtifact(ans,p,{webSources:Array.isArray(data.web_sources)?data.web_sources:[]});
   histories[p].push({role:'user',content:msg},{role:'assistant',content:ans});histories[p]=histories[p].slice(-16);
-  if(p===visiblePersona&&language===i18n.language)void speak(data.speech_text||ans,false,data.language||language);
+  if(p===visiblePersona&&language===i18n.language)void speak(data.speech_text||ans,false,data.language||language,p);
   return;
  }
- const ans=answerOf(data); if(p!==visiblePersona){personaMessages[p].push({text:ans,role:'assistant'})}else add(ans); histories[p].push({role:'user',content:msg},{role:'assistant',content:ans}); histories[p]=histories[p].slice(-16); if(p===visiblePersona&&language===i18n.language)speak(ans,false,data.language||language);
+ const ans=answerOf(data); if(p!==visiblePersona){personaMessages[p].push({text:ans,role:'assistant'})}else add(ans); histories[p].push({role:'user',content:msg},{role:'assistant',content:ans}); histories[p]=histories[p].slice(-16); if(p===visiblePersona&&language===i18n.language)speak(ans,false,data.language||language,p);
 }
 
 function isAttachmentStatusQuestion(message){
@@ -955,14 +962,15 @@ async function analyzeFile(prompt){
  const data=await jsonFetch('/arquivo/analisar',{method:'POST',body:fd});
  attachmentStatus[key]={file:data.arquivo,status:data.status,prompt:question};
  const answer=answerOf(data);
+ if(key==='Dupla')dualToolContext=('Arquivo '+data.arquivo+'; status '+data.status+'; '+answer).slice(0,3500);
  add(answer);
- speak(answer);
+ speak(answer,false,i18n.language,key==='Dupla'?'Ashley':key);
  if(selectedFile===file&&data.status==='analisado'){selectedFile=null;$('fileInput').value='';renderFile()}
 }
 
 function requestedArtifact(message){
  const normalized=message.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
- const match=normalized.match(/^(?:por favor[, ]+)?(?:(?:ashley|ashen)[, ]+)?(?:quero que (?:voce )?|pode |voce pode )?(?:gere|gerar|gera|crie|criar|cria|faca|fazer|faz|produza|produzir|monte|montar|escreva|escrever)\s+(?:(?:para mim|pra mim)\s+)?(?:(?:uma?|o|a)\s+)?(imagem|foto|ilustracao|video|clipe de video|musica|cancao|documento|arquivo|pdf|word|docx|planilha|excel|xlsx|powerpoint|pptx|apresentacao|txt|csv|markdown)\b/);
+ const match=normalized.match(/^(?:por favor[, ]+)?(?:(?:ashley e ashen|ashley|ashen|os dois|voces)[, ]+)?(?:quero que (?:voce )?|pode |voce pode )?(?:gere|gerar|gera|crie|criar|cria|faca|fazer|faz|produza|produzir|monte|montar|escreva|escrever)\s+(?:(?:para mim|pra mim)\s+)?(?:(?:uma?|o|a)\s+)?(imagem|foto|ilustracao|video|clipe de video|musica|cancao|documento|arquivo|pdf|word|docx|planilha|excel|xlsx|powerpoint|pptx|apresentacao|txt|csv|markdown)\b/);
  if(!match)return '';
  if(['imagem','foto','ilustracao'].includes(match[1]))return 'image';
  if(['video','clipe de video'].includes(match[1]))return 'video';
@@ -971,7 +979,8 @@ function requestedArtifact(message){
 }
 async function runCreation(mode,prompt,options={}){
  if(busy)return;
- const persona=visiblePersona;
+ const persona=conversationKey();
+ if(persona==='Dupla')dualToolContext='';
  busy=true;$('send').disabled=true;
  setState({image:'Gerando imagem',video:'Gerando vídeo',music:'Gerando música',document:'Gerando documentos',web:'Pesquisando'}[mode]);
  try{
@@ -1001,7 +1010,7 @@ async function runCreation(mode,prompt,options={}){
    const d=await jsonFetch('/imagem/processar',{method:'POST',body:fd});
    if(d.acao==='analisar'){
     addArtifact(answerOf(d),persona,{type:'image',preview:URL.createObjectURL(source)});
-    if(persona===conversationKey())void speak(answerOf(d));
+    if(persona===conversationKey())void speak(answerOf(d),false,i18n.language,persona==='Dupla'?'Ashley':persona);
    }else if(d.acao==='editar'){
     const url=urlOf(d), blob=await fetchArtifact(url), preview=URL.createObjectURL(blob);
     addArtifact(d.model==='pillow-enhancement-local'?'Foto aprimorada localmente (nitidez e contraste, sem IA generativa).':'Imagem editada a partir da fotografia enviada.',persona,{type:'image',preview,originalPreview:URL.createObjectURL(source),files:[{label:'Baixar arquivo',url,name:d.arquivo}]});
@@ -1041,12 +1050,11 @@ $('form').onsubmit=async e=>{
  e.preventDefault();if(busy)return;
  const msg=$('message').value.trim();
  if(!msg&&!selectedFile)return;
- if(dualMode&&selectedFile){add('Para enviar um arquivo, volte à conversa individual.','system');return}
- const mode=requestedArtifact(msg);
+ const mode=requestedArtifact(msg)|| (dualMode&&/^(?:(?:ashley|ashen|os dois|vocês)[, ]+)?(?:pesquise|busque|procure|search|busca|investiga)\b/i.test(msg)?'web':'');
  if(msg)add(msg,'user');
  if(selectedFile)add(`📎 ${selectedFile.name}`,'user');
  $('message').value='';
- if(!dualMode&&(!mode||mode==='image')&&(isPhoto(selectedFile)||(!selectedFile&&visualReference(msg)&&(!visionStream||!pedidoVisual(msg)||/enviad|anexad|original|anterior|ultima/i.test(msg))))){
+ if((!mode||mode==='image')&&(isPhoto(selectedFile)||(!selectedFile&&visualReference(msg)&&(!visionStream||!pedidoVisual(msg)||/enviad|anexad|original|anterior|ultima/i.test(msg))))){
   let source=isPhoto(selectedFile)?selectedFile:contextPhoto(msg);
   if(!source&&!selectedFile&&visionStream&&!/enviad|anexad|original|anterior|ultima/i.test(msg)&&/^(?:melhore|edite|retoque|corrija|refaça)/i.test(msg)){
    try{const blob=await (await fetch(cameraFrame(visionVideo))).blob();source=new File([blob],'foto-camera.jpg',{type:'image/jpeg'});}catch(e){add('Não foi possível capturar a câmera: '+e.message,'system');return;}
@@ -1054,7 +1062,7 @@ $('form').onsubmit=async e=>{
   if(!source){add('Envie a imagem ou tire uma foto para que eu possa analisá-la ou editá-la.','system');return;}
   await runCreation('image',msg||'Analise a fotografia.',{source});return;
  }
- if(!dualMode&&mode&&(!selectedFile||mode==='document')){await runCreation(mode,msg);return}
+ if(mode&&(!selectedFile||mode==='document')){await runCreation(mode,msg);return}
  busy=true;$('send').disabled=true;setState(selectedFile?'Analisando':'Pensando');
  try{
   if(isAttachmentStatusQuestion(msg)&&(!selectedFile||attachmentStatus[conversationKey()]?.file===selectedFile.name))reportAttachmentStatus();
@@ -1089,7 +1097,6 @@ const musicUI=createAshleyMusic({
 
 function openModal(mode){
  if(busy)return;
- if(dualMode&&mode==='image'){add('Volte à conversa individual para trabalhar com fotografias.','system');return;}
  stopModalCamera();setModalPhoto(null);$('imageFile').value='';
  $('imageTools').hidden=mode!=='image';$('imageReuse').hidden=!contextPhoto('');
  if(mode==='image'&&isPhoto(selectedFile))setModalPhoto(selectedFile);
@@ -1267,12 +1274,13 @@ async function captureVision(question='',fresh=false,automatic=false){
   const text=[conversationalDescription||visionDescriptionFailure(analysis),warning,face].filter(Boolean).join('\n');
   const localOnly=analysis?.rota==='local';
   const turns=dupla&&description?(analysis.falas||[{agent:'Ashley',text:conversationalDescription}]):[];
-  const missingTurn=turns.length===1?'Só uma fala foi gerada para esta captura.':'';
+  if(dupla&&description)dualToolContext=description.slice(0,3500);
+ const missingTurn=turns.length===1?'Só uma fala foi gerada para esta captura.':'';
   showVision(automatic?text:description?[
    (visionSource[analysis.rota]||'Análise')+' concluída.',warning,face,missingTurn,
   ].filter(Boolean).join(' '):text);
   if(automatic)return;
-  if(!dupla&&visionFrame){const frameBlob=await (await fetch(visionFrame)).blob();if(stream===visionStream&&conversation===conversationKey())rememberPhoto(conversation,new File([frameBlob],'foto-camera.jpg',{type:'image/jpeg'}));}
+  if(visionFrame){const frameBlob=await (await fetch(visionFrame)).blob();if(stream===visionStream&&conversation===conversationKey())rememberPhoto(conversation,new File([frameBlob],'foto-camera.jpg',{type:'image/jpeg'}));}
   if(turns.length){
    const spokenTurns=turns.map(turn=>({...turn,text:humanizeVisionDescription(turn.text,firstName)}));
    for(const turn of spokenTurns)add(turn.agent+': '+turn.text);
@@ -1281,7 +1289,7 @@ async function captureVision(question='',fresh=false,automatic=false){
    void speakDualTurns(spokenTurns,generation,language,localOnly);
   }else{
    add(text,'assistant');
-   if(description&&generation===voiceGeneration)void speak(conversationalDescription,false,language,conversation,null,localOnly);
+   if(description&&generation===voiceGeneration)void speak(conversationalDescription,false,language,conversation==='Dupla'?'Ashley':conversation,null,localOnly);
   }
  }catch(e){
   if(stream===visionStream&&conversation===conversationKey()){showVision(e.message);if(!automatic)add(e.message,'system')}

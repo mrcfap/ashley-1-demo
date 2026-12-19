@@ -437,7 +437,7 @@ class GeminiService:
         except ImportError as exc:
             raise RuntimeError("Dependência edge-tts ausente. Execute: py -m pip install -r requirements.txt") from exc
         voz = os.getenv("ASHLEY_EDGE_VOICE", "pt-BR-FranciscaNeural") if persona == "Ashley" else os.getenv("ASHEN_EDGE_VOICE", "pt-BR-AntonioNeural")
-        if idioma != "pt-BR":
+        if idioma != "pt-BR" or os.getenv("ASHLEY_EDGE_VOICE", "pt-BR-FranciscaNeural").casefold() == os.getenv("ASHEN_EDGE_VOICE", "pt-BR-AntonioNeural").casefold():
             voz = voz_edge(idioma, persona)
         destino = self.generated_dir / f"ashley_{uuid.uuid4().hex}.mp3"
         try:
@@ -458,6 +458,8 @@ class GeminiService:
             raise HTTPException(422, "Texto de voz muito longo (máximo 4000 caracteres).")
         persona = persona if persona in self.tts_voices else "Ashley"
         voz = self.tts_voices[persona]
+        if self.tts_voices["Ashley"].casefold() == self.tts_voices["Ashen"].casefold():
+            voz = {"Ashley": "Kore", "Ashen": "Charon"}[persona]
         client = self._client()
         ultimo = None
         for model in self.tts_models:
