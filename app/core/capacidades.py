@@ -5,6 +5,10 @@ import os
 
 ROOT = Path(__file__).resolve().parents[2]
 CAPACIDADES = {
+ 'triad': ('app.triad.api', '/api/v1/triad/micd/converse', 'TRIAD: conversa compartilhada com identidade de cada agente'),
+ 'agente_digital': ('app.API.digital_router', '/action/digital/tasks', 'Agente digital: tarefas e consulta HTTPS supervisionada, sem envio de formulários'),
+ 'turnos_alertas': ('app.axiom_v95_v100.core', '/api/v1/iniciativa/resumo', 'Passagens de turno, alertas e sugestões com revisão'),
+ 'evolucao_v11': ('app.evolution.evolution_engine_v11', '/evolucao-v11/{user_id}', 'V11: observação e avaliação governada de melhorias'),
  'conversa': ('app.services.gemini_service', '/chat', 'Conversa com modelo de linguagem'),
  'memoria_longa': ('app.memory.memoria_longa', '/memoria/buscar/{user_id}', 'Memória de longo prazo'),
  'memoria_relacional': ('app.relationship.memoria_relacional', None, 'Memória relacional'),
