@@ -86,11 +86,50 @@ def get(db, uid, task_id):
 @router.post('/tasks', status_code=201)
 def create(data: TaskInput, request: Request):
     uid = owner(request)
+    if len(data.objetivo.strip()) < 3:
+        raise HTTPException(422, "Informe o objetivo da tarefa.")
     url = public_url(data.url)
     task_id = uuid.uuid4().hex
     with connect() as db:
-        db.execute('INSERT INTO tasks (id, owner, objetivo, url, status, created) VALUES (?,?,?,?,?,?)', (task_id,uid,data.objetivo,url,'aguardando_autorizacao',int(time.time())))
+        db.execute('INSERT INTO tasks (id, owner, objetivo, url, status, created) VALUES (?,?,?,?,?,?)', (task_id,uid,data.objetivo.strip(),url,'aguardando_autorizacao',int(time.time())))
         return get(db,uid,task_id)
+
+
+@router.get('/capabilities')
+def capabilities(request: Request):
+    owner(request)
+    domains = [d.strip() for d in os.getenv("ASHLEY_BROWSER_ALLOWED_DOMAINS", "").split(",") if d.strip()]
+    return {"consulta_configurada": bool(domains),
+            "modo": "supervisionado", "envio_externo": False,
+            "armazenamento": "postgresql" if os.getenv("DATABASE_URL") else "local",
+            "consulta_requer_autorizacao": True, "dominios_autorizados": len(domains)}
+
+
+@router.get('/tasks/{task_id}/plan')
+def task_plan(task_id: str, request: Request):
+    uid = owner(request)
+    with connect() as db:
+        task = get(db, uid, task_id)
+    return {"objetivo": task["objetivo"], "status": task["status"],
+            "etapas": [
+                {"titulo": "Objetivo e site registrados", "estado": "concluido"},
+                {"titulo": "Consultar página com autorização", "estado": "concluido" if task["status"] == "consultado" else "opcional"},
+                {"titulo": "Revisar informações e abrir site", "estado": "concluido" if task["status"] in ("encaminhado", "concluido_manual") else "pendente"},
+                {"titulo": "Confirmar conclusão pelo usuário", "estado": "concluido" if task["status"] == "concluido_manual" else "pendente"},
+            ], "envio_externo": False}
+
+
+@router.post('/tasks/{task_id}/complete')
+def complete(task_id: str, data: Consent, request: Request):
+    uid = owner(request)
+    if not data.confirmar:
+        raise HTTPException(400, "Confirme a conclusão manual.")
+    with connect() as db:
+        get(db, uid, task_id)
+        changed = db.execute("UPDATE tasks SET status='concluido_manual' WHERE owner=? AND id=? AND status='encaminhado'", (uid, task_id))
+        if changed.rowcount != 1:
+            raise HTTPException(409, "Abra o site antes de confirmar a conclusão.")
+        return get(db, uid, task_id)
 
 
 @router.get('/tasks')
@@ -143,8 +182,8 @@ def handoff(task_id: str, data: Consent, request: Request):
         raise HTTPException(400,'Confirme a abertura do site.')
     with connect() as db:
         task = get(db,uid,task_id)
-        if task['status'] == 'cancelado':
-            raise HTTPException(409,'Tarefa cancelada.')
+        if task['status'] in ('cancelado', 'concluido_manual'):
+            raise HTTPException(409,'Tarefa encerrada.')
         db.execute("UPDATE tasks SET status='encaminhado' WHERE owner=? AND id=?",(uid,task_id))
     return {'url':task['url'],'status':'encaminhado','envio_externo':False}
 

@@ -1603,12 +1603,12 @@ async def tts(
 class EvolucaoSinalInput(BaseModel):
     user_id: int
     categoria: str
-    descricao: str
-    severidade: int = 1
-    componente: str = "orquestrador"
-    sugestao: str | None = None
-    risco: str = "MEDIO"
-    titulo: str | None = None
+    descricao: str = Field(min_length=1, max_length=4000)
+    severidade: int = Field(default=1, ge=1, le=5)
+    componente: str = Field(default="orquestrador", max_length=100)
+    sugestao: str | None = Field(default=None, max_length=4000)
+    risco: Literal["BAIXO", "MEDIO", "ALTO", "CRITICO"] = "MEDIO"
+    titulo: str | None = Field(default=None, max_length=160)
 
 
 class EvolucaoTesteInput(BaseModel):
@@ -1640,7 +1640,13 @@ def evolucao_sinal(data: EvolucaoSinalInput):
 
 @app.post("/evolucao/{proposta_id}/aprovar")
 def evolucao_aprovar(proposta_id: str, user_id: int):
-    return orquestrador(user_id).aprovar_melhoria(proposta_id)
+    oq = orquestrador(user_id)
+    proposal = oq.autoevolucao.obter_proposta(proposta_id)
+    if not proposal or str(proposal.get("user_id")) != str(user_id):
+        raise HTTPException(404, "Proposta não encontrada nesta conta.")
+    if proposal.get("estado") not in ("PROPOSTA", "AGUARDANDO_APROVACAO"):
+        raise HTTPException(409, "Esta proposta não está aguardando aprovação inicial.")
+    return oq.aprovar_melhoria(proposta_id)
 
 
 @app.post("/evolucao/{proposta_id}/teste")
@@ -2103,6 +2109,11 @@ from app.nextgen.api import identity as initiative_identity
 
 class PassagemTurnoInput(BaseModel):
     resumo: str = Field(min_length=1, max_length=4000)
+    pendencias: str = Field(default="", max_length=2000)
+
+
+class InitiativeStatusInput(BaseModel):
+    status: Literal["pendente", "resolvido"]
 
 
 class AlertaInput(BaseModel):
@@ -2121,14 +2132,15 @@ def registrar_passagem_turno(data: PassagemTurnoInput, user_id: str = Depends(in
     resumo = data.resumo.strip()
     if not resumo:
         raise HTTPException(422, "Informe o resumo do turno.")
-    return initiative_records._record(user_id, "passagem_turno", {"resumo": resumo})
+    return initiative_records._record(user_id, "passagem_turno", {"resumo": resumo, "pendencias": data.pendencias.strip(), "status": "pendente"})
 
 
 @app.get("/api/v1/iniciativa/alertas")
 def listar_alertas_iniciativa(user_id: str = Depends(initiative_identity)):
-    return MotorRessonanciaAntecipacao(DB).listar_alertas(
-        user_id=int(user_id), somente_pendentes=False
-    )
+    rows = initiative_records._items(user_id, "alerta_painel", 100)
+    legacy = MotorRessonanciaAntecipacao(DB).listar_alertas(user_id=int(user_id), somente_pendentes=False)
+    return sorted(rows + [{**row, "id": "legacy-" + str(row["id"])} for row in legacy],
+                  key=lambda row: (row.get("status") == "pendente", row.get("prioridade", 3), row.get("created", row.get("criado_em", ""))), reverse=True)
 
 
 @app.post("/api/v1/iniciativa/alertas", status_code=201)
@@ -2136,10 +2148,42 @@ def registrar_alerta_iniciativa(data: AlertaInput, user_id: str = Depends(initia
     titulo, descricao = data.titulo.strip(), data.descricao.strip()
     if not titulo or not descricao:
         raise HTTPException(422, "Informe o título e a descrição do alerta.")
-    alerta_id = MotorRessonanciaAntecipacao(DB).criar_alerta(
-        "manual", titulo, descricao, data.prioridade, user_id=int(user_id)
-    )
-    return {"id": alerta_id}
+    return initiative_records._record(user_id, "alerta_painel", {"titulo": titulo, "descricao": descricao,
+                 "prioridade": data.prioridade, "status": "pendente", "origem": "manual"})
+
+
+@app.patch("/api/v1/iniciativa/{categoria}/{record_id}")
+def atualizar_registro_iniciativa(categoria: Literal["turnos", "alertas"], record_id: str,
+                                  data: InitiativeStatusInput, user_id: str = Depends(initiative_identity)):
+    if categoria == "alertas" and record_id.startswith("legacy-"):
+        try:
+            identifier = int(record_id[7:])
+        except ValueError:
+            raise HTTPException(404, "Alerta não encontrado")
+        motor = MotorRessonanciaAntecipacao(DB)
+        with motor._conectar() as conn:
+            result = conn.execute("UPDATE ashley_alertas_proativos SET status=?, resolvido_em=CASE WHEN ?='resolvido' THEN CURRENT_TIMESTAMP ELSE NULL END WHERE id=? AND user_id=?",
+                                  (data.status, data.status, identifier, int(user_id)))
+            if not result.rowcount:
+                raise HTTPException(404, "Alerta não encontrado")
+        return {"id": record_id, "status": data.status}
+    kind = "passagem_turno" if categoria == "turnos" else "alerta_painel"
+    result = initiative_records.update_status(user_id, kind, record_id, data.status, {"pendente", "resolvido"})
+    if not result:
+        raise HTTPException(404, "Registro não encontrado")
+    return result
+
+
+@app.get("/api/v1/iniciativa/resumo")
+def resumo_iniciativa(user_id: str = Depends(initiative_identity)):
+    turnos = listar_passagens_turno(user_id)
+    alertas = listar_alertas_iniciativa(user_id)
+    sugestoes = initiative_records._items(user_id, "proposal")
+    return {"turnos": turnos, "alertas": alertas, "sugestoes": sugestoes,
+            "contagem": {"turnos_abertos": sum(x.get("status", "pendente") == "pendente" for x in turnos),
+                         "alertas_abertos": sum(x.get("status") == "pendente" for x in alertas),
+                         "sugestoes_pendentes": sum(x.get("status") == "pending" for x in sugestoes)},
+            "armazenamento": "postgresql" if os.getenv("DATABASE_URL") else "local"}
 
 
 
