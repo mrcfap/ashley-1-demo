@@ -2306,3 +2306,14 @@ async def memoria_visual_excluir(request: Request, item_id: uuid.UUID):
 
 from app.API.digital_router import router as digital_router
 app.include_router(digital_router)
+
+# Quantum Guardian: installed on both Render and the master entry point.
+from app.security.quantum_guardian import install_guardian
+
+
+def _guardian_owner(request: Request):
+    account = getattr(request.state, "account", None)
+    return bool(account and ashley_auth.is_evolution_owner(account["user_id"], account))
+
+
+install_guardian(app, _guardian_owner)

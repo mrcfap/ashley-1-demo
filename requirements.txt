@@ -21,7 +21,7 @@ xlsxwriter>=3.2,<4
 
 pytest-asyncio>=0.24
 
-cryptography>=43,<47
+cryptography>=50,<51
 playwright>=1.49,<2
 
 Pillow>=10.4,<14
