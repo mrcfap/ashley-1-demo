@@ -2317,3 +2317,6 @@ def _guardian_owner(request: Request):
 
 
 install_guardian(app, _guardian_owner)
+
+from app.API.continuum_router import router as continuum_router
+app.include_router(continuum_router)
