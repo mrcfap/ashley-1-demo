@@ -1,4 +1,5 @@
 from pathlib import Path
+from PIL import Image, ImageOps
 from datetime import datetime
 from typing import Optional, Dict, Any
 
@@ -47,6 +48,13 @@ class MotorVisaoAshley:
                 "Use JPG, JPEG, PNG ou WEBP."
             )
 
+        try:
+            with Image.open(caminho) as imagem:
+                if imagem.format not in {"JPEG", "PNG", "WEBP"} or imagem.width * imagem.height > 20_000_000:
+                    raise ValueError("Formato ou dimensões de imagem não suportados.")
+                imagem.verify()
+        except (OSError, Image.DecompressionBombError) as exc:
+            raise ValueError("Imagem inválida ou corrompida.") from exc
         return caminho
 
     def perceber(
@@ -57,12 +65,20 @@ class MotorVisaoAshley:
 
         caminho = self.validar_imagem(caminho_imagem)
 
+        with Image.open(caminho) as imagem:
+            formato = imagem.format
+            orientada = ImageOps.exif_transpose(imagem)
+            largura, altura = orientada.size
+
         percepcao = {
             "sucesso": True,
             "timestamp": datetime.now().isoformat(),
             "origem": str(caminho),
             "pergunta": pergunta,
             "tipo": "imagem",
+            "formato": formato,
+            "largura": largura,
+            "altura": altura,
             "status": "imagem_validada",
             "descricao": None,
             "objetos": [],

@@ -452,7 +452,7 @@ $('imageCamera').onclick=async()=>{
  const version=++modalCameraVersion;modalCameraPending=true;
  try{
   if(!navigator.mediaDevices?.getUserMedia)throw Error('Câmera indisponível neste navegador.');
-  const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false});
+  const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:false});
   if(version!==modalCameraVersion||!$('modal').classList.contains('show')||modalMode!=='image'){stream.getTracks().forEach(t=>t.stop());return;}
   modalCameraStream=stream;video.srcObject=stream;video.hidden=false;
   $('imageCamera').textContent='📷 Capturar foto';
@@ -1159,6 +1159,12 @@ const visionVideo=$('visionVideo'), visionBox=$('visionBox');
 const visionMessages={
  perfil_facial_ausente:'Nenhum perfil facial vinculado a esta conta. Abra Meu perfil facial.',
  rosto_pouco_iluminado:'Rosto com pouca luz. Vire-se para uma fonte de luz e capture de novo.',
+ rosto_desfocado:'Rosto desfocado. Aguarde o foco da câmera e mantenha-se imóvel.',
+ rosto_superexposto:'Luz excessiva no rosto. Reduza a iluminação direta.',
+ rosto_cortado:'Centralize o rosto inteiro na câmera.',
+ consenso_facial_insuficiente:'Não foi possível confirmar o rosto em dois quadros. Tente novamente.',
+ amostras_faciais_inconsistentes:'As capturas não correspondem ao mesmo rosto. Tente novamente.',
+ persistencia_facial_nao_configurada:'Armazenamento seguro do perfil não configurado no servidor.',
  rosto_pequeno:'Aproxime o rosto da câmera e capture de novo.',
  nenhum_rosto_detectado:'Nenhum rosto nítido detectado. Posicione-se de frente para a câmera, com boa luz.',
  multiplos_rostos_detectados:'Há mais de um rosto no quadro. A comparação exige um rosto por vez.',
@@ -1166,6 +1172,7 @@ const visionMessages={
  perfil_legado_nao_confirmado:'O quadro não confirmou o perfil antigo. Ajuste a luz ou cadastre seu rosto com a câmera.',
  erro_deteccao_local:'O motor de detecção local não respondeu.',
  perfil_vinculado:'Perfil facial antigo vinculado a esta conta.',
+ perfil_ja_cadastrado:'Perfil já cadastrado. Para registrar novas amostras, remova o vínculo e cadastre novamente.',
  perfil_cadastrado:'Perfil facial cadastrado nesta conta.',
  perfil_removido:'Vínculo facial removido desta conta.'
 };
@@ -1201,7 +1208,7 @@ $('visionBtn').onclick=async()=>{
  if(!navigator.mediaDevices?.getUserMedia){add('Câmera indisponível neste navegador.','system');return}
  visionStarting=true;
  try{
-  visionStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:visionFacing},audio:false});
+  visionStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:visionFacing,width:{ideal:1280},height:{ideal:720}},audio:false});
   faceGreetingDone=false;
   const stream=visionStream;
   stream.getVideoTracks()[0].addEventListener('ended',()=>{if(visionStream===stream)stopVision()},{once:true});
@@ -1234,6 +1241,16 @@ function waitForVisionFrame(video,signal){
   video.addEventListener('loadeddata',ready,{once:true});
   signal.addEventListener('abort',aborted,{once:true});
  });
+}
+async function faceFrames(video,signal){
+ const frames=[];
+ for(let i=0;i<3;i++){
+  await new Promise(resolve=>setTimeout(resolve,i===0?800:380));
+  if(signal?.aborted||document.hidden)throw Error('Captura interrompida.');
+  frames.push(cameraFrame(video));
+ }
+ if(new Set(frames).size!==3)throw Error('A câmera ainda não está fornecendo quadros novos. Tente novamente.');
+ return {image:frames[0],frames_adicionais:frames.slice(1)};
 }
 function humanizeVisionDescription(description,name){
  let natural=String(description||'').trim().replace(/^(?:Visão|Imagem)\s*[·:—-]\s*/i,'');
@@ -1295,7 +1312,7 @@ async function captureVision(question='',fresh=false,automatic=false){
  const describe=$('visionDescribe').checked,compare=$('visionCompare').checked;
  visionBusy=true;$('visionCapture').disabled=true;visionStatus('visionAnalyzing');
  try{
-  if(fresh||!visionFrame||/\bagora\b/i.test(question))visionFrame=cameraFrame();
+  visionFrame=cameraFrame();
   const data=await postJSON('/vision/capture',{
    image:visionFrame,pergunta:question,language,modo_dupla:dupla,
    consentimento_analise_multimodal:describe,analise_local:true,consentimento_comparacao_facial:compare,
@@ -1339,14 +1356,17 @@ async function changeVisionProfile(origem){
  if(origem==='legado'&&!accountIsAdmin)return;
  const removing=origem==='remover';
  const prompt=removing?'Remover o vínculo facial desta conta?':
-  'Autoriza usar o seu rosto desta captura para '+(origem==='legado'?'vincular o perfil antigo':'cadastrar ou substituir seu perfil facial')+
+  'Autoriza usar o seu rosto desta captura para '+(origem==='legado'?'vincular o perfil antigo':'cadastrar seu perfil facial')+
   ' nesta conta e comparar novas capturas nesta sessão? A comparação fica no servidor local.';
  if(!window.confirm(prompt))return;
  const stream=visionStream;
  visionBusy=true;
  try{
+  if(!removing)showVision('Olhe para a câmera; mantenha o rosto centralizado durante três capturas.');
+  const frames=removing?null:await faceFrames(visionVideo);
+  if(stream!==visionStream)return;
   const data=removing?await jsonFetch('/vision/profile',{method:'DELETE'}):await postJSON('/vision/profile',{
-   image:cameraFrame(),origem,consentimento_cadastro_facial:true,
+   ...frames,origem,consentimento_cadastro_facial:true,
   });
   if(stream!==visionStream)return;
   if(data.sucesso){
@@ -1435,6 +1455,7 @@ entryFaceEnabled.onchange=()=>{
  entryFaceRetry.hidden=!entryFaceEnabled.checked||!entryFaceHasProfile;
  entryFaceStatus.textContent=entryFaceEnabled.checked?
   'A Ashley verificará seu rosto ao entrar. Você também pode testar agora.':'Reconhecimento ao entrar desativado.';
+ if(entryFaceEnabled.checked&&entryFaceHasProfile)void checkEntryFace();
 };
 entryFaceRetry.onclick=()=>checkEntryFace();
 
@@ -1459,7 +1480,7 @@ async function checkEntryFace(){
   preview.srcObject=null;
   stream=null;
  };
- const timeout=setTimeout(()=>check.abort('timeout'),15000);
+ const timeout=setTimeout(()=>check.abort('timeout'),30000);
  check.signal.addEventListener('abort',()=>{
   closeCamera();
   entryFaceCheck=null;
@@ -1472,19 +1493,19 @@ async function checkEntryFace(){
   if(!visionStream){
    if(!navigator.mediaDevices?.getUserMedia)throw Error('Câmera indisponível neste navegador.');
    faceGreetingDone=false;
-   stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false});
-   if(check.signal.aborted||generation!==entryFaceGeneration||document.hidden)return;
+   stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:false});
+   if(check.signal.aborted||generation!==entryFaceGeneration||document.hidden){closeCamera();return;}
    preview.srcObject=stream;
    await preview.play();
    video=preview;
   }
   await waitForVisionFrame(video,check.signal);
   if(check.signal.aborted||generation!==entryFaceGeneration||document.hidden)return;
-  const image=cameraFrame(video);
+  const frames=await faceFrames(video,check.signal);
   closeCamera();
   entryFaceStatus.textContent='Comparando com o perfil facial desta conta…';
   const result=await postJSON('/vision/capture',{
-   image,consentimento_comparacao_facial:true,
+   ...frames,consentimento_comparacao_facial:true,
    consentimento_analise_multimodal:false,analise_local:false,
   },{signal:check.signal});
   if(check.signal.aborted||generation!==entryFaceGeneration)return;
@@ -1523,8 +1544,9 @@ async function checkEntryFace(){
 }
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden&&entryFaceCheck){
+  entryFacePending=entryFaceEnabled.checked&&entryFaceHasProfile;
   entryFaceCheck.abort();
-  entryFaceStatus.textContent='Verificação pausada. Selecione Verificar rosto agora para tentar novamente.';
+  entryFaceStatus.textContent='Verificação pausada enquanto a página está oculta.';
  }else if(!document.hidden&&entryFacePending){
   void checkEntryFace();
  }

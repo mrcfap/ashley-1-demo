@@ -48,7 +48,7 @@ class ReconhecimentoFacialAshley:
             str(self.modelo_detector),
             "",
             (320, 320),
-            0.9,
+            0.85,
             0.3,
             5000,
         )
@@ -93,12 +93,37 @@ class ReconhecimentoFacialAshley:
     ) -> Optional[np.ndarray]:
 
         altura, largura = imagem.shape[:2]
-
+        escala = min(1.0, 1280.0 / max(altura, largura))
+        quadro = imagem if escala == 1.0 else cv2.resize(
+            imagem, (max(1, round(largura * escala)), max(1, round(altura * escala))),
+            interpolation=cv2.INTER_AREA,
+        )
         with self._model_lock:
-            self.detector.setInputSize((largura, altura))
-            _, faces = self.detector.detect(imagem)
-
+            self.detector.setInputSize((quadro.shape[1], quadro.shape[0]))
+            _, faces = self.detector.detect(quadro)
+            if faces is None or not len(faces):
+                # Contraluz: melhora o contraste somente para localizar o rosto.
+                # A assinatura continua sendo extraída da imagem original.
+                lab = cv2.cvtColor(quadro, cv2.COLOR_BGR2LAB)
+                lab[:, :, 0] = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(lab[:, :, 0])
+                _, faces = self.detector.detect(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR))
+        if faces is not None and len(faces):
+            faces = faces.copy()
+            faces[:, :14] /= escala
         return faces
+
+    @staticmethod
+    def _ler_imagem(caminho: str) -> Optional[np.ndarray]:
+        # Verifica dimensões antes de descomprimir e respeita orientação EXIF.
+        from PIL import Image, ImageOps
+        try:
+            with Image.open(caminho) as foto:
+                if foto.width * foto.height > 20_000_000 or min(foto.size) < 32:
+                    return None
+                rgb = np.asarray(ImageOps.exif_transpose(foto).convert("RGB"))
+            return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return None
 
     def _avaliar_luz(self, imagem: np.ndarray) -> str:
         pequena = cv2.resize(imagem, (160, 120), interpolation=cv2.INTER_AREA)
@@ -130,7 +155,7 @@ class ReconhecimentoFacialAshley:
                 "rostos": [],
             }
 
-        imagem = cv2.imread(str(caminho))
+        imagem = self._ler_imagem(str(caminho))
 
         if imagem is None:
             return {
@@ -232,7 +257,7 @@ class ReconhecimentoFacialAshley:
                 "arquivo": str(caminho),
             }
 
-        imagem = cv2.imread(str(caminho))
+        imagem = self._ler_imagem(str(caminho))
 
         if imagem is None:
             return {
@@ -260,14 +285,9 @@ class ReconhecimentoFacialAshley:
 
         face = faces[0]
 
-        rosto_alinhado = self.reconhecedor.alignCrop(
-            imagem,
-            face,
-        )
-
-        assinatura = self.reconhecedor.feature(
-            rosto_alinhado
-        )
+        with self._model_lock:
+            rosto_alinhado = self.reconhecedor.alignCrop(imagem, face)
+            assinatura = self.reconhecedor.feature(rosto_alinhado)
 
         if assinatura is None:
             return {
@@ -310,7 +330,7 @@ class ReconhecimentoFacialAshley:
         return None
 
     def _assinatura_conta(self, caminho: str) -> tuple[str, Optional[np.ndarray]]:
-        imagem = cv2.imread(caminho)
+        imagem = self._ler_imagem(caminho)
         if imagem is None:
             return "imagem_invalida", None
         faces = self._detectar_faces_raw(imagem)
@@ -323,8 +343,15 @@ class ReconhecimentoFacialAshley:
         regiao = imagem[max(0, y):y + h, max(0, x):x + w]
         if min(w, h) < 72 or regiao.size == 0:
             return "rosto_pequeno", None
-        if float(np.median(cv2.cvtColor(regiao, cv2.COLOR_BGR2GRAY))) < 45:
+        cinza = cv2.cvtColor(regiao, cv2.COLOR_BGR2GRAY)
+        if float(np.median(cinza)) < 40:
             return "rosto_pouco_iluminado", None
+        if float(np.median(cinza)) > 242:
+            return "rosto_superexposto", None
+        if float(cv2.Laplacian(cv2.resize(cinza, (112, 112)), cv2.CV_64F).var()) < 18:
+            return "rosto_desfocado", None
+        if x < -w * .12 or y < -h * .12 or x + w > imagem.shape[1] + w * .12 or y + h > imagem.shape[0] + h * .12:
+            return "rosto_cortado", None
         with self._model_lock:
             alinhado = self.reconhecedor.alignCrop(imagem, face)
             assinatura = self.reconhecedor.feature(alinhado)
@@ -346,7 +373,10 @@ class ReconhecimentoFacialAshley:
         legado = self._assinaturas_arquivo(self._arquivo_conta(user_id))
         if legado is not None and self.persistencia.ativo:
             self.persistencia.salvar(user_id, legado)
-            self._arquivo_conta(user_id).unlink(missing_ok=True)
+            confirmado = self.persistencia.carregar(user_id)
+            if confirmado is not None:
+                self._arquivo_conta(user_id).unlink(missing_ok=True)
+                return confirmado
         return legado
 
     def tem_perfil_conta(self, user_id: int) -> bool:
@@ -370,14 +400,38 @@ class ReconhecimentoFacialAshley:
             "quantidade_rostos": 1,
         }
 
-    def cadastrar_conta(self, caminho: str, user_id: int, nome_legado: Optional[str] = None) -> str:
+    def identificar_sequencia(self, caminhos: List[str], user_id: int, nome: str) -> Dict[str, Any]:
+        """Consenso de três capturas distintas; não constitui prova de vivacidade."""
+        if len(caminhos) != 3:
+            return {"sucesso": False, "status": "sequencia_incompleta"}
+        resultados = [self.identificar_conta(c, user_id, nome) for c in caminhos]
+        conflitante = next((r for r in resultados if r.get("classificacao") == "desconhecido"
+                           or r.get("status") in ("multiplos_rostos_detectados", "perfil_facial_ausente")), None)
+        if conflitante is not None:
+            return {**conflitante, "identidade": None}
+        confirmados = [r for r in resultados if r.get("classificacao") == "conhecido"]
+        if len(confirmados) >= 2:
+            return {**min(confirmados, key=lambda r: r["similaridade"]),
+                    "status": "consenso_facial_confirmado", "quadros_confirmados": len(confirmados)}
+        return {"sucesso": False, "status": "consenso_facial_insuficiente",
+                "classificacao": "incerto", "identidade": None, "quadros_confirmados": len(confirmados)}
+
+    def cadastrar_conta(self, caminho: str, user_id: int, nome_legado: Optional[str] = None, caminhos_adicionais: Optional[List[str]] = None) -> str:
         # Cadastro único: nunca substitui silenciosamente um perfil existente.
         if self.tem_perfil_conta(user_id):
             return "perfil_ja_cadastrado"
         status, assinatura = self._assinatura_conta(caminho)
         if assinatura is None:
             return status
-        amostras = assinatura.reshape(1, -1)
+        vetores = [assinatura]
+        for outro in (caminhos_adicionais or [])[:2]:
+            status, vetor = self._assinatura_conta(outro)
+            if vetor is None:
+                return status
+            if any(self._pontuacao_conta(vetor, anterior.reshape(1, -1)) < 0.65 for anterior in vetores):
+                return "amostras_faciais_inconsistentes"
+            vetores.append(vetor)
+        amostras = np.vstack(vetores)
         if nome_legado is not None:
             chave = "".join(c for c in nome_legado.casefold() if c.isalnum() or c in "_-")
             anterior = self._assinaturas_arquivo(self.pasta_perfis / f"{chave}.npz")
@@ -385,7 +439,9 @@ class ReconhecimentoFacialAshley:
                 return "perfil_legado_ausente"
             if self._pontuacao_conta(assinatura, anterior) < 0.65:
                 return "perfil_legado_nao_confirmado"
-            amostras = anterior
+            if any(self._pontuacao_conta(vetor, anterior) < 0.65 for vetor in vetores):
+                return "perfil_legado_nao_confirmado"
+            amostras = np.vstack([anterior, amostras])[-12:]
         if self.persistencia.ativo:
             self.persistencia.salvar(user_id, amostras)
             self._arquivo_conta(user_id).unlink(missing_ok=True)

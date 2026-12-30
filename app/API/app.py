@@ -228,7 +228,8 @@ def auth_profile(data: ProfileUpdate, request: Request):
 @app.post('/auth/logout')
 def auth_logout(request: Request):
     token=request.headers.get('authorization','').removeprefix('Bearer ').strip()
-    ashley_auth.identity(token)
+    uid = ashley_auth.identity(token)
+    estado_visual_sessao.limpar(uid)
     ashley_auth.logout(token)
     return {'ok': True}
 
@@ -380,6 +381,7 @@ def orquestrador(user_id: int) -> OrquestradorAshley:
 class VisionFrameInput(BaseModel):
     image: str = Field(min_length=20, max_length=3_000_000)
     user_id: int = Field(gt=0)
+    frames_adicionais: list[str] = Field(default_factory=list, max_length=2)
 
 
 class VisionCaptureInput(VisionFrameInput):
@@ -1789,6 +1791,22 @@ def _remover_quadro(caminho: str) -> None:
         logger_chat.error("Falha ao remover captura visual temporária.")
 
 
+def _quadros_adicionais(primeiro: str, outros: list[str]) -> list[str]:
+    if not outros:
+        return []
+    if len(outros) != 2 or len(set([primeiro, *outros])) != 3 or any(len(q) > 1_500_000 for q in outros):
+        raise HTTPException(400, "São necessárias três capturas diferentes e dentro do limite.")
+    caminhos = []
+    try:
+        for quadro in outros:
+            caminhos.append(_salvar_quadro(quadro)["arquivo"])
+        return caminhos
+    except BaseException:
+        for caminho in caminhos:
+            _remover_quadro(caminho)
+        raise
+
+
 @app.get("/vision/profile")
 def vision_profile_status(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
@@ -1810,13 +1828,16 @@ def vision_profile(data: VisionProfileInput, request: Request):
             raise HTTPException(403, "O vínculo de um perfil antigo exige a conta administradora no próprio Windows.")
         nome_legado = conta["full_name"].split(maxsplit=1)[0]
     caminho = _salvar_quadro(data.image)["arquivo"]
+    adicionais = []
     try:
-        status = reconhecimento_facial.cadastrar_conta(caminho, conta["user_id"], nome_legado)
+        adicionais = _quadros_adicionais(data.image, data.frames_adicionais)
+        status = reconhecimento_facial.cadastrar_conta(caminho, conta["user_id"], nome_legado, adicionais) if adicionais else reconhecimento_facial.cadastrar_conta(caminho, conta["user_id"], nome_legado)
         if status in ("perfil_vinculado", "perfil_cadastrado"):
             estado_visual_sessao.limpar(conta["user_id"])
         return {"sucesso": status in ("perfil_vinculado", "perfil_cadastrado"), "status": status}
     finally:
-        _remover_quadro(caminho)
+        for arquivo in [caminho, *adicionais]:
+            _remover_quadro(arquivo)
 
 
 @app.delete("/vision/profile")
@@ -1930,7 +1951,10 @@ async def vision_capture(data: VisionCaptureInput, request: Request):
     captura = _salvar_quadro(data.image)
     caminho = captura["arquivo"]
     conta = request.state.account
+    adicionais = []
     try:
+        if data.consentimento_comparacao_facial:
+            adicionais = _quadros_adicionais(data.image, data.frames_adicionais)
         def perceber_localmente():
             deteccao = reconhecimento_facial.detectar(caminho)
             quantidade = deteccao["quantidade_rostos"]
@@ -1939,10 +1963,13 @@ async def vision_capture(data: VisionCaptureInput, request: Request):
                     "sucesso": False, "status": deteccao["status"], "quantidade_rostos": 0,
                 }
             if data.consentimento_comparacao_facial:
-                rosto = reconhecimento_facial.identificar_conta(
-                    caminho, conta["user_id"], conta["full_name"]
-                )
-                return None, deteccao["iluminacao"], {**rosto, "quantidade_rostos": quantidade}
+                if adicionais:
+                    rosto = reconhecimento_facial.identificar_sequencia(
+                        [caminho, *adicionais], conta["user_id"], conta["full_name"])
+                else:
+                    rosto = reconhecimento_facial.identificar_conta(
+                        caminho, conta["user_id"], conta["full_name"])
+                return None, deteccao["iluminacao"], {**rosto, "quantidade_rostos": rosto.get("quantidade_rostos", quantidade)}
             return None, deteccao["iluminacao"], {
                 "sucesso": True,
                 "status": "deteccao_local_sem_identificacao",
@@ -1987,7 +2014,8 @@ async def vision_capture(data: VisionCaptureInput, request: Request):
             "analise_visual": analise,
         }
     finally:
-        _remover_quadro(caminho)
+        for arquivo in [caminho, *adicionais]:
+            _remover_quadro(arquivo)
 
 
 # V23-V26: endpoints autenticados pelas regras globais de acesso.
@@ -2227,6 +2255,7 @@ async def vision_presence_stop(user_id: int):
     if user_id <= 0:
         raise HTTPException(status_code=422, detail='user_id inválido')
     _presenca_ao_vivo.encerrar(user_id)
+    estado_visual_sessao.limpar(user_id)
     return {'sucesso': True, 'camera_ativa': False}
 
 

@@ -32,7 +32,7 @@ class PerfilFacialPersistente:
         if not self.ativo:
             raise RuntimeError("Persistência facial não configurada")
         matriz = np.asarray(matriz, dtype=np.float32)
-        if matriz.ndim != 2 or matriz.shape[1] != 128 or not len(matriz) or not np.isfinite(matriz).all():
+        if matriz.ndim != 2 or matriz.shape[1] != 128 or not len(matriz) or not np.isfinite(matriz).all() or not np.all(np.linalg.norm(matriz, axis=1) > 0):
             raise ValueError("Assinaturas faciais inválidas")
         buffer = io.BytesIO()
         np.save(buffer, matriz, allow_pickle=False)
@@ -51,7 +51,7 @@ class PerfilFacialPersistente:
         if row is None:
             return None
         matriz = np.load(io.BytesIO(self._fernet.decrypt(bytes(row[0]))), allow_pickle=False)
-        if matriz.ndim != 2 or matriz.shape[1] != 128 or not np.isfinite(matriz).all():
+        if matriz.ndim != 2 or matriz.shape[1] != 128 or not len(matriz) or not np.isfinite(matriz).all() or not np.all(np.linalg.norm(matriz, axis=1) > 0):
             raise ValueError("Perfil facial persistido inválido")
         return matriz
 
